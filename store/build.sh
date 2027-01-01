@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Dựng Penta Store + Frappe Store (một file chạy) từ ~/src/PentaStore-App.
+# Dựng Penta Store + Frappe Store + Craft Store (một file chạy) từ ~/src/PentaStore-App.
 # Cài vào ~/.local/opt/penta-store/penta-store. Cần Rust (cargo).
 set -euo pipefail
 SRC="${PENTA_STORE_SRC:-$HOME/src/PentaStore-App}"
@@ -13,4 +13,4 @@ cargo build --release
 install -Dm755 target/release/penta-store "$OPT/penta-store.new"
 mv "$OPT/penta-store.new" "$OPT/penta-store"
 git rev-parse HEAD > "$OPT/commit"     # penta-update so với GitHub để biết có bản mới
-echo "Đã cài Penta Store và Frappe Store."
+echo "Đã cài Penta Store, Frappe Store và Craft Store."

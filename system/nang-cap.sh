@@ -10,10 +10,15 @@ mkdir -p "$HOME/.local/bin" "$A" "$I" "$U"
 for b in pentaai-toggle pentaos-top-apps pentaos-list-apps pentaai-bridge pentakuru-launch pentakuru-action penta-suite penta-flow penta-update penta-os-update; do
     ln -sfn "$D/bin/$b" "$HOME/.local/bin/$b"
 done
-install -m644 "$D/logo/pentaai.svg" "$D/flow/penta-flow.svg" "$D/store/penta-store.svg" "$D/store/frappe-store.svg" -t "$I"
+install -m644 "$D/logo/pentaai.svg" "$D/flow/penta-flow.svg" "$D/store/penta-store.svg" "$D/store/frappe-store.svg" "$D/store/craft-store.svg" -t "$I"
 sed "s|\$HOME|$HOME|g" "$D/bin/pentaai.desktop.in" > "$A/pentaai.desktop"
 install -m644 "$D/flow/penta-flow.desktop" -t "$A"
-for s in penta-store frappe-store; do sed "s|/home/[^/]*/|$HOME/|g" "$D/store/$s.desktop" > "$A/$s.desktop"; done
+for s in penta-store frappe-store craft-store; do sed "s|/home/[^/]*/|$HOME/|g" "$D/store/$s.desktop" > "$A/$s.desktop"; done
+# Penta Store dựng sẵn đi cùng bản phát hành, máy không cần Rust
+S="$HOME/.local/opt/penta-store"
+if [ -f "$D/store/penta-store" ] && ! cmp -s "$D/store/penta-store" "$S/penta-store"; then
+    install -Dm755 "$D/store/penta-store" "$S/penta-store.new"; mv "$S/penta-store.new" "$S/penta-store"; cp "$D/store/commit" "$S/commit"
+fi
 install -m644 "$D/system/user/penta-update.service" "$D/system/user/penta-update.timer" "$D/system/pentaphone-link.service" -t "$U"
 
 # thành phần của Plasma: chỉ chép và chỉ mở lại thanh panel khi có thay đổi

@@ -37,7 +37,7 @@ U() { bash "$HOME/pentaos-shell/bin/penta-os-update" "$@" > "$T/ra" 2>&1; }
 goi 1.0.0; tar xzf "$W/$R/releases/download/v1.0.0/PentaOS-1.0.0.tar.gz" -C "$HOME/.local/share/pentaos/ban"
 mv "$HOME/.local/share/pentaos/ban/PentaOS-1.0.0" "$HOME/.local/share/pentaos/ban/1.0.0"; ln -s "$HOME/.local/share/pentaos/ban/1.0.0" "$HOME/pentaos-shell"
 U --hoi; dat "đang bản mới nhất thì không hỏi" '! grep -q "A cai" "$T/thong-bao" 2>/dev/null'
-goi 1.0.1; echo sau > "$T/tra-loi"; U --hoi
+goi 1.0.1 'printf "#!/bin/sh\necho moi\n" > store/penta-store; echo abc > store/commit'; echo sau > "$T/tra-loi"; U --hoi
 dat "có bản mới thì hỏi" 'grep -q "bản mới 1.0.1" "$T/thong-bao"'; dat "chọn Để sau thì giữ nguyên" '[ "$(phien)" = 1.0.0 ]'
 : > "$T/thong-bao"; U --hoi; dat "trong 24 giờ không hỏi lại" '! grep -q "A cai" "$T/thong-bao"'
 echo "1.0.1 1" > "$HOME/.local/share/pentaos/de-sau"; echo cai > "$T/tra-loi"; mkdir -p "$HOME/.config"; echo giu > "$HOME/.config/kwinrulesrc"
@@ -49,6 +49,7 @@ S="$W/$R/releases/download/v1.0.1/SHA256SUMS.txt"; cp "$S" "$T/sums"; sed -i 's/
 B add business; ma=$?; dat "Penta Business sai checksum thì không cài, có báo lỗi" '[ $ma = 1 ] && [ ! -e "$BD" ] && grep -q "^err|" "$HOME/.cache/penta-suite/business.progress"'
 cp "$T/sums" "$S"; B add business --with crm; dat "bấm Cài thì tải Penta Business về rồi chạy" 'grep -q "GIA add business --with crm" "$T/ra" && [ "$(cat "$BD/VERSION")" = 1.0.1 ]'
 B status business; dat "các lệnh khác chuyển thẳng tới bộ đã tải" 'grep -q "GIA status business" "$T/ra"'
+dat "cập nhật mang theo Penta Store dựng sẵn và Craft Store" '[ "$("$HOME/.local/opt/penta-store/penta-store")" = moi ] && grep -q -- "--craft" "$HOME/.local/share/applications/craft-store.desktop"'
 dat "ẩn thư mục hệ thống trong thư mục nhà" 'grep -qx pentaos-shell "$HOME/.hidden"'; echo rieng > "$HOME/.hidden"
 U --quay-lai; dat "quay lại 1.0.0" '[ "$(phien)" = 1.0.0 ]'
 : > "$T/thong-bao"; U --hoi; dat "không hỏi lại bản vừa bỏ" '! grep -q "A cai" "$T/thong-bao"'

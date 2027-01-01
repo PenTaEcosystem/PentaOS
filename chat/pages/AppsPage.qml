@@ -59,7 +59,7 @@ Item {
         spacing: 16
         Label { text: page.penta ? "PentaApp" : "Ứng dụng"; color: win.cText; font.pixelSize: 30; font.family: win.serif }
         Label {
-            text: page.penta ? "App của hệ sinh thái PentaOS. Cài thêm và gỡ trong Penta Store, Frappe Store."
+            text: page.penta ? "App của hệ sinh thái PentaOS. Cài thêm trong Penta Store, Frappe Store, Craft Store."
                              : "App thường của máy tính. App của PentaOS nằm ở mục PentaApp."
             color: win.cMuted; font.pixelSize: 13
         }

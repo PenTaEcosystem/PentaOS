@@ -16,6 +16,9 @@ goi() {
     for f in studio/penta-webview phone/android/build/pentaai.apk; do
         [ -f "$f" ] && install -D "$f" "$r/$f" || echo "   thiếu $f, bỏ qua" >&2
     done
+    # Penta Store dựng sẵn (store/build.sh), để máy người dùng có kho mới mà không cần Rust
+    [ -x ~/.local/opt/penta-store/penta-store ] || die "chưa dựng Penta Store, chạy store/build.sh"
+    install -m755 ~/.local/opt/penta-store/penta-store "$r/store/penta-store"; cp ~/.local/opt/penta-store/commit "$r/store/commit"
     # Penta Business là gói riêng, người dùng cài từ Penta Store khi cần
     mv "$r/business" "$t/PentaBusiness-$v"; cp "$r/VERSION" "$t/PentaBusiness-$v/"
     # không bao giờ phát hành khóa hay địa chỉ máy riêng. goc/: tài liệu mẫu của bên khác; cai-moi-hdd.sh: chính là mẫu dò

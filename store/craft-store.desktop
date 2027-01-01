@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Craft Store
+GenericName=Kho app làm việc và sáng tạo
+Comment=Link tải WordCraft, GridCraft, DeckCraft, PhotoCraft và các app của storytold
+Exec=/home/pentaos/pentaos-shell/bin/penta-store-launch --craft
+Icon=craft-store
+Categories=System;PackageManager;
+Keywords=store;app;kho;craft;word;excel;powerpoint;pdf;van phong;office;anh;phim;
+StartupWMClass=craft-store
+X-PentaApp=true

@@ -41,7 +41,7 @@ for w in org.pentaos.pentaai org.pentaos.dock; do
 done
 # PentaKuru v0.2.5 (server AI cổng 3899), tự mở khi đăng nhập
 # Penta Store: kho app của PentaOS (PenTaEcosystem/PentaStore-App)
-for s in penta-store frappe-store; do      # hai kho, chung một file chạy
+for s in penta-store frappe-store craft-store; do      # ba kho, chung một file chạy
     install -Dm644 "$D/store/$s.svg" ~/.local/share/icons/hicolor/scalable/apps/$s.svg
     sed "s|/home/[^/]*/|$HOME/|g" "$D/store/$s.desktop" > ~/.local/share/applications/$s.desktop
 done

@@ -8,7 +8,9 @@ import time
 import unittest
 
 sys.dont_write_bytecode = True
-P = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "bin", "pentaai-bridge")
+BIN = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "bin")
+sys.path.insert(0, BIN)
+P = os.path.join(BIN, "pentaai-bridge")
 loader = importlib.machinery.SourceFileLoader("bridge", P)
 B = importlib.util.module_from_spec(importlib.util.spec_from_loader("bridge", loader))
 loader.exec_module(B)

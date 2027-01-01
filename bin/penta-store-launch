@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Mở Penta Store (mặc định) hoặc Frappe Store (penta-store-launch --frappe).
+# Mở Penta Store (mặc định), Frappe Store (--frappe) hoặc Craft Store (--craft).
 # Mỗi kho chỉ mở một cửa sổ: đang mở sẵn (kể cả bị thu nhỏ) thì đưa cửa sổ đó lên trước.
 APP="$HOME/.local/opt/penta-store/penta-store"
 ID=penta-store
-set -- $([ "${1:-}" = --frappe ] && echo --frappe)
-[ $# -gt 0 ] && ID=frappe-store
+case "${1:-}" in
+    --frappe|--craft) ID="${1#--}-store"; set -- "$1" ;;
+    *) set -- ;;
+esac
 
 raise() {
     local js name="$ID-raise-$$" kwin="qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting"

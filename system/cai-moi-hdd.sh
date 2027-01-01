@@ -35,7 +35,7 @@ HOME_ALLOW=(
     .config/plasmarc .config/plasmashellrc .config/plasmanotifyrc .config/plasma-localerc .config/plasma-org.kde.plasma.desktop-appletsrc
     .config/mimeapps.list .config/user-dirs.dirs .config/user-dirs.locale
 )
-HOME_DENY=("Penteye Notes" "*.bak" "*.bak-*" "*.bak.*" "__pycache__" ".env" "*.keystore" ".git-credentials" "*.old" "may-tinh.js" "xem-thu" "watch/dist")
+HOME_DENY=("Penteye Notes" "*.bak" "*.bak-*" "*.bak.*" "__pycache__" ".env" "*.keystore" ".git-credentials" "*.old" "penta-store.truoc-*" "penta-store.prev" "may-tinh.js" "xem-thu" "watch/dist")
 KEYS='sk-ant-[A-Za-z0-9_-]{10}|sk-[A-Za-z0-9]{32}|gh[opsu]_[A-Za-z0-9]{20}|github_pat_[A-Za-z0-9]|AIza[0-9A-Za-z_-]{30}|tskey-[a-z]+-|hf_[A-Za-z0-9]{25}'
 # khóa riêng thật: sau dòng BEGIN phải có ruột khóa (tài liệu của npm chỉ có chữ XXXX mẫu)
 PEM='BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----(\\n|\s)+([A-Za-z-]+: [^\n]*\n|\s)*[A-Za-z0-9+/=]{40}'
