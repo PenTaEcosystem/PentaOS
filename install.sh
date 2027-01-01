@@ -27,7 +27,7 @@ ln -sf "$D/bin/penta-flow" ~/.local/bin/penta-flow
 install -Dm644 "$D/flow/penta-flow.svg" ~/.local/share/icons/hicolor/scalable/apps/penta-flow.svg
 install -Dm644 "$D/flow/penta-flow.desktop" -t ~/.local/share/applications/
 install -Dm644 "$D"/system/user/penta-update.{service,timer} -t ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now penta-update.timer
-install -Dm644 "$D"/system/user/penta-business-start.{service,timer} -t ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable penta-business-start.timer
+install -Dm644 "$D"/business/penta-business-start.{service,timer} -t ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable penta-business-start.timer
 # Splash KDE -> ngũ giác PentaOS
 mkdir -p ~/.local/share/plasma/look-and-feel && rm -rf ~/.local/share/plasma/look-and-feel/org.pentaos.splash && cp -r "$D/system/splash/org.pentaos.splash" ~/.local/share/plasma/look-and-feel/
 printf "[KSplash]\nEngine=KSplashQML\nTheme=org.pentaos.splash\n" > ~/.config/ksplashrc

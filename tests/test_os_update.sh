@@ -11,6 +11,9 @@ goi() {
     local d="$T/g/PentaOS-$1"; rm -rf "$T/g"; mkdir -p "$d" "$W/$R/releases/download/v$1"
     (cd "$G" && tar c --exclude=.git --exclude=node_modules --exclude=backup --exclude=goc --exclude='*.bak*' --exclude=watch --exclude=phone --exclude=patches .) | tar x -C "$d"
     echo "$1" > "$d/VERSION"; (cd "$d" && eval "${2:-:}")
+    # Penta Business là gói riêng như penta-release làm; ruột thay bằng bản giả để không đụng Docker
+    mv "$d/business" "$T/g/PentaBusiness-$1"; cp "$d/VERSION" "$T/g/PentaBusiness-$1/"; printf '#!/bin/bash\necho "GIA $*"\n' > "$T/g/PentaBusiness-$1/penta-suite"
+    tar czf "$W/$R/releases/download/v$1/PentaBusiness-$1.tar.gz" -C "$T/g" "PentaBusiness-$1"
     tar czf "$W/$R/releases/download/v$1/PentaOS-$1.tar.gz" -C "$T/g" "PentaOS-$1"
     (cd "$W/$R/releases/download/v$1" && sha256sum ./*.tar.gz | sed 's| \./| |' > SHA256SUMS.txt); echo "$1" > "$W/moi"
 }
@@ -40,12 +43,20 @@ dat "có bản mới thì hỏi" 'grep -q "bản mới 1.0.1" "$T/thong-bao"'; d
 echo "1.0.1 1" > "$HOME/.local/share/pentaos/de-sau"; echo cai > "$T/tra-loi"; mkdir -p "$HOME/.config"; echo giu > "$HOME/.config/kwinrulesrc"
 U --hoi; dat "đồng ý thì lên 1.0.1" '[ "$(phien)" = 1.0.1 ]'; dat "không đụng luật cửa sổ người dùng" '[ "$(cat "$HOME/.config/kwinrulesrc")" = giu ]'
 dat "lệnh trong ~/.local/bin chạy được" '[ -x "$HOME/.local/bin/pentaai-toggle" ]'
+B() { bash "$HOME/.local/bin/penta-suite" "$@" > "$T/ra" 2>&1; }; BD="$HOME/.local/share/penta/bo/business"
+dat "máy mới không có sẵn Penta Business" '[ ! -e "$HOME/pentaos-shell/business" ] && ! B status business'
+S="$W/$R/releases/download/v1.0.1/SHA256SUMS.txt"; cp "$S" "$T/sums"; sed -i 's/^.*PentaBusiness/0000  PentaBusiness/' "$S"
+B add business; ma=$?; dat "Penta Business sai checksum thì không cài, có báo lỗi" '[ $ma = 1 ] && [ ! -e "$BD" ] && grep -q "^err|" "$HOME/.cache/penta-suite/business.progress"'
+cp "$T/sums" "$S"; B add business --with crm; dat "bấm Cài thì tải Penta Business về rồi chạy" 'grep -q "GIA add business --with crm" "$T/ra" && [ "$(cat "$BD/VERSION")" = 1.0.1 ]'
+B status business; dat "các lệnh khác chuyển thẳng tới bộ đã tải" 'grep -q "GIA status business" "$T/ra"'
+dat "ẩn thư mục hệ thống trong thư mục nhà" 'grep -qx pentaos-shell "$HOME/.hidden"'; echo rieng > "$HOME/.hidden"
 U --quay-lai; dat "quay lại 1.0.0" '[ "$(phien)" = 1.0.0 ]'
 : > "$T/thong-bao"; U --hoi; dat "không hỏi lại bản vừa bỏ" '! grep -q "A cai" "$T/thong-bao"'
 goi 1.0.2; echo "0000  PentaOS-1.0.2.tar.gz" > "$W/$R/releases/download/v1.0.2/SHA256SUMS.txt"; U --cai; dat "sai checksum thì không cài" '[ "$(phien)" = 1.0.0 ]'
 goi 1.0.3 'echo "if then" >> bin/penta-update'; U --cai; dat "gói có script hỏng thì không cài" '[ "$(phien)" = 1.0.0 ]'
 goi 1.0.4 'echo "exit 1" > system/nang-cap.sh'; U --cai; dat "áp dụng lỗi thì tự trở về bản cũ" '[ "$(phien)" = 1.0.0 ] && grep -q "1.0.4: lỗi" "$HOME/.local/share/pentaos/lich-su.txt"'
 goi 1.1.0; U --cai; dat "bản 1.1.0 lên thẳng từ 1.0.0" '[ "$(phien)" = 1.1.0 ]'
+dat "không ghi đè danh sách ẩn người dùng đã sửa" '[ "$(cat "$HOME/.hidden")" = rieng ]'
 dat "chỉ giữ bản đang dùng và bản trước" '[ "$(ls "$HOME/.local/share/pentaos/ban" | tr "\n" " ")" = "1.0.0 1.1.0 " ]'
 dat "không để lại thư mục tạm" '[ -z "$(ls -d "$HOME"/.local/share/pentaos/tam.* 2>/dev/null)" ]'
 echo 1.0.9 > "$W/moi"; U --cai; dat "không hạ xuống bản cũ hơn" '[ "$(phien)" = 1.1.0 ]'

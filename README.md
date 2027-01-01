@@ -8,6 +8,7 @@ Giao diện, trợ lý AI và bộ công cụ của PentaOS, chạy trên nền 
 | `bin/` | Các lệnh: cầu nối AI, mở PentaKuru, nối điện thoại, cập nhật, phát hành |
 | `flow/`, `studio/`, `store/` | PentaFlow, PentaStudio, lối vào Penta Store |
 | `phone/`, `watch/` | App PentaAI cho Android và đồng hồ Amazfit |
+| `business/` | Penta Business: gói riêng, không có sẵn trong bản cài, tải về khi bấm Cài trong Penta Store |
 | `bo-cai/` | Ổ dùng thử và cài lên máy khác |
 | `system/` | Cài đặt hệ thống, màn hình khởi động, thiết lập lần đầu |
 | `patches/` | Bản vá của PentaOS cho PentaKuru và Penta Store |
@@ -15,7 +16,7 @@ Giao diện, trợ lý AI và bộ công cụ của PentaOS, chạy trên nền 
 
 ## Phiên bản và cập nhật
 
-Số phiên bản nằm trong `VERSION`. Mỗi bản phát hành là một [Release](https://github.com/PenTaEcosystem/PentaOS/releases) gồm gói `PentaOS-x.y.z.tar.gz` và `SHA256SUMS.txt`.
+Số phiên bản nằm trong `VERSION`. Mỗi bản phát hành là một [Release](https://github.com/PenTaEcosystem/PentaOS/releases) gồm gói `PentaOS-x.y.z.tar.gz`, gói riêng `PentaBusiness-x.y.z.tar.gz` và `SHA256SUMS.txt`.
 
 Máy cài PentaOS kiểm tra bản mới 10 phút sau khi mở máy, rồi mỗi 6 giờ. Có bản mới thì hiện thông báo, **chỉ cài khi người dùng bấm "Cập nhật ngay"**. Chọn "Để sau" thì hôm sau hỏi lại.
 

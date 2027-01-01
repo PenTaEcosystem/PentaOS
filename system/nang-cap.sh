@@ -28,6 +28,9 @@ dong_bo "$D/system/splash/org.pentaos.splash" "$P/look-and-feel/org.pentaos.spla
 panel=$doi; doi=0
 dong_bo "$D/kwin/pentaos-placement" "$HOME/.local/share/kwin/scripts/pentaos-placement"
 
+# thư mục của hệ thống và thư mục ít dùng: trình quản lý tệp không hiện (Ctrl+H để xem). Người dùng sửa rồi thì giữ nguyên.
+[ -e "$HOME/.hidden" ] || printf '%s\n' pentaos-shell Mẫu Công "Dự án" Templates Public Projects > "$HOME/.hidden"
+
 [ "$PHIEN" = 1 ] || exit 0
 systemctl --user daemon-reload
 systemctl --user enable --now penta-update.timer >/dev/null 2>&1 || true

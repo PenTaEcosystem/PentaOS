@@ -1,0 +1,432 @@
+#!/usr/bin/env bash
+# PentaOS: cài các BỘ (suite) của Penta Store. Hiện có: business (Penta Business).
+#   penta-suite add business      cài đủ stack: Docker, ERPNext + HR, Chatwoot, Mattermost, Bridge AI, CRM thoại
+#   penta-suite add business --with erpnext,chatwoot,bridge   chỉ cài các phần này (Bridge AI cần Chatwoot)
+#   penta-suite status business   đã cài chưa, dịch vụ nào đang chạy (thoát 0 = đã cài)
+#   penta-suite start|stop business
+# Chạy lại "add" bao nhiêu lần cũng được: bước nào xong rồi thì bỏ qua, dữ liệu giữ nguyên.
+# Penta Store gọi lệnh này khi bấm Cài đặt; tiến độ ghi vào ~/.cache/penta-suite/<bộ>.progress ("phần trăm|việc đang làm").
+set -Eeuo pipefail
+
+SUITE="${2:-business}"
+CMD="${1:-}"
+BO="$(dirname "$(readlink -f "$0")")"                # bộ cài này
+REPO="https://github.com/PenTaEcosystem/PentaBusiness.git"
+PS="$HOME/.local/share/penta/suites/$SUITE"      # mã nguồn + file riêng cho Linux
+SRC="$PS/src"
+LX="$PS/linux"
+CW="$PS/chatwoot"
+CONF="$HOME/.config/penta/$SUITE"                 # mật khẩu, token: chỉ nằm trên máy này
+SEC="$CONF/secrets.env"
+CACHE="$HOME/.cache/penta-suite"
+PROG="$CACHE/$SUITE.progress"
+LOG="$CACHE/$SUITE.log"
+NET="penta-business"
+SITE="frontend"                                   # tên site ERPNext (sua_ban_dich dùng tên này)
+ADMIN_EMAIL="admin@penta.local"
+
+if [ -z "${PENTA_SUITE_NG:-}" ] && [ -S /var/run/docker.sock ] && ! docker info >/dev/null 2>&1 \
+   && getent group docker | grep -qw "$USER" && ! id -nG | grep -qw docker; then
+    export PENTA_SUITE_NG=1
+    { printf 'exec'; printf ' %q' "$(readlink -f "$0")" "$@"; echo; } | newgrp docker
+    exit $?
+fi
+[ "$SUITE" = business ] || { echo "Chưa có bộ '$SUITE'. Hiện có: business"; exit 2; }
+WITH="erpnext,chatwoot,mattermost,bridge,crm"
+[ "${3:-}" = --with ] && [ -n "${4:-}" ] && WITH="$4"
+case ",$WITH," in *,bridge,*) case ",$WITH," in *,chatwoot,*) ;; *) WITH="$WITH,chatwoot" ;; esac ;; esac     # Bridge AI cần Chatwoot
+has() { case ",$WITH," in *",$1,"*) return 0 ;; esac; return 1; }
+
+# ---------- tiện ích ----------
+step() { mkdir -p "$CACHE"; echo "$1|$2" > "$PROG"; printf '\n\033[1m== [%s%%] %s\033[0m\n' "$1" "$2"; }
+fail() { mkdir -p "$CACHE"; echo "err|$1" > "$PROG"; printf '\n\033[31mLỗi: %s\033[0m\nXem nhật ký: %s\n' "$1" "$LOG"; exit 1; }
+trap 'fail "bước \"$(cut -d"|" -f2 "$PROG" 2>/dev/null)\" không chạy được (dòng $LINENO)"' ERR
+
+# docker: dùng thẳng nếu đã ở nhóm docker, chưa thì qua sudo (nhóm chỉ có hiệu lực sau khi đăng nhập lại)
+DK() { if docker info >/dev/null 2>&1; then docker "$@"; elif [ "$CMD" = status ]; then sudo -n docker "$@"; else sudo docker "$@"; fi; }
+bench() { DK exec erpnext-backend-1 bench --site "$SITE" "$@"; }
+running() { [ "$(DK inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" = true ]; }
+rand() { openssl rand -hex "${1:-16}"; }
+setenv() {  # setenv FILE KEY VALUE: sửa dòng KEY=... hoặc thêm vào cuối
+    python3 - "$@" <<'PY'
+import sys, re, pathlib
+f, k, v = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+s = f.read_text(encoding="utf-8") if f.exists() else ""
+line = f"{k}={v}"
+if re.search(rf"^{re.escape(k)}=.*$", s, flags=re.M):
+    s = re.sub(rf"^{re.escape(k)}=.*$", lambda m: line, s, count=1, flags=re.M)
+else:
+    s = (s if s.endswith("\n") or not s else s + "\n") + line + "\n"
+f.write_text(s, encoding="utf-8")
+PY
+}
+wait_http() {  # wait_http URL GIÂY
+    local i=0
+    until curl -fsS -m 5 -o /dev/null "$1" 2>/dev/null; do
+        i=$((i + 5)); [ "$i" -ge "$2" ] && return 1; sleep 5
+    done
+}
+
+compose_erp()  { DK compose -p erpnext -f "$SRC/stacks/erpnext/compose.yaml" -f "$LX/erpnext.yaml" --project-directory "$SRC/stacks/erpnext" "$@"; }
+compose_cw()   { DK compose -p chatwoot -f "$CW/docker-compose.production.yaml" -f "$CW/compose.override.yaml" -f "$LX/chatwoot.yaml" --project-directory "$CW" "$@"; }
+compose_mm()   { DK compose -p mattermost -f "$SRC/stacks/mattermost/compose.yaml" -f "$LX/mattermost.yaml" --project-directory "$SRC/stacks/mattermost" "$@"; }
+compose_br()   { DK compose -p penta-bridge -f "$SRC/apps/bridge/compose.yaml" -f "$LX/bridge.yaml" --project-directory "$SRC/apps/bridge" "$@"; }
+
+# ---------- status / start / stop ----------
+if [ "$CMD" = status ]; then
+    [ -f "$PS/installed" ] || { echo "chưa cài"; exit 1; }
+    echo "đã cài: $(cat "$PS/installed")"
+    for c in erpnext-frontend-1 chatwoot-rails-1 mattermost-app-1 penta-bridge-bridge-1; do
+        printf '  %-24s %s\n' "$c" "$(running "$c" && echo "đang chạy" || echo "dừng")"
+    done
+    printf '  %-24s %s\n' "penta-crm" "$(systemctl --user is-active penta-crm 2>/dev/null || true)"
+    grep -qE '^OPENAI_API_KEY=.+' "$SRC/apps/bridge/.env" 2>/dev/null || echo "  (Bridge AI chờ key AI trong $SRC/apps/bridge/.env)"
+    exit 0
+fi
+if [ "$CMD" = start ] || [ "$CMD" = stop ]; then
+    a=$([ "$CMD" = start ] && echo "up -d" || echo stop)
+    [ -f "$PS/installed" ] && WITH=$(cut -d' ' -f2 "$PS/installed")     # chỉ bật/tắt phần đang cài
+    if has erpnext; then compose_erp $a; fi
+    if has chatwoot; then compose_cw $a; fi
+    if has mattermost; then compose_mm $a; fi
+    if has bridge && { [ "$CMD" = stop ] || grep -qE '^OPENAI_API_KEY=.+' "$SRC/apps/bridge/.env"; }; then compose_br $a; fi
+    exit 0
+fi
+[ "$CMD" = add ] || { sed -n '2,7p' "$0"; exit 2; }
+
+mkdir -p "$CACHE" "$CONF" "$LX" "$CW"; chmod 700 "$CONF"
+exec > >(tee -a "$LOG") 2>&1
+echo "==== $(date) penta-suite add $SUITE"
+
+# ---------- 1. Docker ----------
+need_root=0
+command -v docker >/dev/null && docker compose version >/dev/null 2>&1 && docker buildx version >/dev/null 2>&1 || need_root=1
+systemctl is-enabled --quiet docker.socket 2>/dev/null || need_root=1   # Docker bật theo yêu cầu (socket), không chạy lúc mở máy
+getent group docker | grep -qw "$USER" || need_root=1
+if [ "$need_root" = 1 ]; then
+    step 2 "Xin quyền quản trị (gõ mật khẩu máy tính)"
+    sudo -v
+    ( while sleep 50; do sudo -n true 2>/dev/null || exit; kill -0 $$ 2>/dev/null || exit; done ) &
+fi
+
+free_gb=$(df -BG --output=avail / | tail -1 | tr -dc 0-9)
+[ "${free_gb:-0}" -ge 20 ] || fail "E-DISK: cần khoảng 20 GB trống, máy còn ${free_gb} GB"
+step 4 "Cài Docker"
+if [ "$need_root" = 1 ]; then
+    if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1 || ! docker buildx version >/dev/null 2>&1; then
+        sudo pacman -S --needed --noconfirm docker docker-compose docker-buildx
+    fi
+    sudo systemctl disable docker.service 2>/dev/null || true; sudo systemctl enable --now docker.socket
+    getent group docker | grep -qw "$USER" || sudo usermod -aG docker "$USER"
+fi
+DK network inspect "$NET" >/dev/null 2>&1 || DK network create "$NET" >/dev/null
+
+# ---------- 2. Mã nguồn + mật khẩu ----------
+step 7 "Tải mã nguồn Penta Business"
+if [ -d "$SRC/.git" ]; then git -C "$SRC" pull --ff-only -q || echo "(không cập nhật được, dùng bản đang có)"
+else git clone -q --depth 1 "$REPO" "$SRC"; fi
+
+step 9 "Tạo mật khẩu riêng cho máy này"
+if [ ! -f "$SEC" ]; then
+    umask 077
+    cat > "$SEC" <<EOF
+ERP_ADMIN_PASSWORD=$(rand 12)
+ERP_DB_PASSWORD=$(rand 16)
+CW_ADMIN_PASSWORD=Pb!$(rand 10)Aa9
+CW_POSTGRES_PASSWORD=$(rand 16)
+CW_REDIS_PASSWORD=$(rand 16)
+CW_SECRET_KEY_BASE=$(rand 64)
+MM_POSTGRES_PASSWORD=$(rand 16)
+MM_ADMIN_PASSWORD=Pb!$(rand 10)Aa9
+MM_SSO_SECRET=$(rand 24)
+EOF
+    umask 022
+fi
+chmod 600 "$SEC"
+# shellcheck disable=SC1090
+. "$SEC"
+
+# ---------- 3. File ghi đè cho Linux ----------
+# Bản gốc viết cho Docker Desktop: dịch vụ gọi nhau qua host.docker.internal vào cổng 127.0.0.1 (trên Linux không tới được).
+# Ở đây các dịch vụ vào chung mạng "penta-business" và gọi nhau bằng tên: erpnext, chatwoot, mattermost, penta-bridge.
+step 11 "Chuẩn bị cấu hình cho Linux"
+sed -e '/^upstream mattermost-server {/,/^}/d' \
+    -e 's|proxy_pass http://mattermost-server;|set $penta_mm mattermost:8065; proxy_pass http://$penta_mm;|' \
+    -e '0,/^server {/s//server {\n\tresolver 127.0.0.11 valid=30s ipv6=off;/' \
+    "$SRC/stacks/erpnext/nginx/frappe.conf.template" > "$LX/frappe.conf.template"
+cat > "$LX/erpnext.yaml" <<EOF
+services:
+  db:
+    healthcheck: { start_period: 300s, interval: 5s, timeout: 5s, retries: 60 }
+  frontend:
+    networks: { frappe_network: {}, penta: { aliases: [erpnext] } }
+    volumes:
+      - $LX/frappe.conf.template:/templates/nginx/frappe.conf.template:ro
+  backend:     { networks: { frappe_network: {}, penta: {} } }
+  queue-long:  { networks: { frappe_network: {}, penta: {} } }
+  queue-short: { networks: { frappe_network: {}, penta: {} } }
+  scheduler:   { networks: { frappe_network: {}, penta: {} } }
+networks:
+  penta: { external: true, name: $NET }
+EOF
+cat > "$LX/chatwoot.yaml" <<EOF
+services:
+  rails:   { networks: { default: {}, penta: { aliases: [chatwoot] } } }
+  sidekiq: { networks: { default: {}, penta: {} } }
+networks:
+  penta: { external: true, name: $NET }
+EOF
+cat > "$LX/mattermost.yaml" <<EOF
+services:
+  postgres:
+    healthcheck: { start_period: 300s, interval: 5s, timeout: 5s, retries: 60 }
+  app: { networks: { default: {}, penta: { aliases: [mattermost] } } }
+networks:
+  penta: { external: true, name: $NET }
+EOF
+cat > "$LX/bridge.yaml" <<EOF
+services:
+  bridge:
+    # khóa Gemini lấy từ apps/crm/.env (file chỉ chủ máy đọc được): compose đọc rồi đưa vào, không gắn file vào container
+    env_file: [ ./.env, ../crm/.env ]
+    volumes: !override
+      - ../../companies/\${COMPANY:-mau}:/company:ro
+      - ./data:/data
+    environment:
+      CHATWOOT_URL: http://chatwoot:3000
+      ERPNEXT_URL: http://erpnext:8080
+    networks: { default: {}, penta: { aliases: [penta-bridge] } }
+networks:
+  penta: { external: true, name: $NET }
+EOF
+
+# ---------- 4. ERPNext + Frappe HR ----------
+if has erpnext; then
+E="$SRC/stacks/erpnext/.env"
+[ -f "$E" ] || cp "$SRC/stacks/erpnext/.env.example" "$E"
+setenv "$E" SITE_NAME "$SITE"
+setenv "$E" ADMIN_PASSWORD "$ERP_ADMIN_PASSWORD"
+setenv "$E" DB_PASSWORD "$ERP_DB_PASSWORD"
+setenv "$E" ERPNEXT_PORT 8080
+chmod 600 "$E"
+step 14 "ERPNext: dựng image (lần đầu 15–30 phút, máy sẽ chạy nặng)"
+compose_erp build
+step 40 "ERPNext: khởi động và tạo dữ liệu (vài phút)"
+compose_erp up -d
+for i in $(seq 1 120); do
+    st=$(DK inspect -f '{{.State.Status}} {{.State.ExitCode}}' erpnext-create-site-1 2>/dev/null || echo "")
+    [ "$st" = "exited 0" ] && break
+    case "$st" in exited*) fail "ERPNext không tạo được site (xem: docker logs erpnext-create-site-1)";; esac
+    sleep 10
+done
+[ "$st" = "exited 0" ] || fail "ERPNext tạo site quá lâu"
+step 48 "ERPNext: cài Nhân sự (Frappe HR) và Penta Portal"
+installed_apps=$(bench list-apps 2>/dev/null || true)
+grep -q '^hrms' <<<"$installed_apps" || bench install-app hrms
+grep -q '^penta_portal' <<<"$installed_apps" || bench install-app penta_portal
+step 52 "ERPNext: sửa bản dịch tiếng Việt"
+python3 - "$SRC/stacks/erpnext/sua_ban_dich" <<'PY' | DK exec -i -e PYTHONIOENCODING=utf-8 -w /home/frappe/frappe-bench/sites erpnext-backend-1 ../env/bin/python - || echo "(bỏ qua bản dịch)"
+import sys, pathlib
+d = pathlib.Path(sys.argv[1])
+sys.stdout.write((d / "ap_dung.py").read_text(encoding="utf-8")
+                 + f"\nrun({(d / 'ban_dich_vi.csv').read_text(encoding='utf-8')!r}, 'apply')\n")
+PY
+
+fi
+
+# ---------- 5. Chatwoot ----------
+if has chatwoot; then
+step 56 "Chatwoot: tải cấu hình"
+curl -fsSL -o "$CW/docker-compose.production.yaml" https://raw.githubusercontent.com/chatwoot/chatwoot/master/docker-compose.production.yaml
+cp "$SRC/stacks/chatwoot/compose.override.yaml" "$CW/compose.override.yaml"
+if [ ! -f "$CW/.env" ]; then
+    curl -fsSL -o "$CW/.env" https://raw.githubusercontent.com/chatwoot/chatwoot/master/.env.example
+fi
+setenv "$CW/.env" SECRET_KEY_BASE "$CW_SECRET_KEY_BASE"
+setenv "$CW/.env" FRONTEND_URL "http://localhost:3000"
+setenv "$CW/.env" POSTGRES_HOST postgres
+setenv "$CW/.env" POSTGRES_USERNAME postgres
+setenv "$CW/.env" POSTGRES_PASSWORD "$CW_POSTGRES_PASSWORD"
+setenv "$CW/.env" REDIS_URL "redis://redis:6379"
+setenv "$CW/.env" REDIS_PASSWORD "$CW_REDIS_PASSWORD"
+setenv "$CW/.env" RAILS_ENV production
+setenv "$CW/.env" DEFAULT_LOCALE vi
+setenv "$CW/.env" ENABLE_ACCOUNT_SIGNUP false
+chmod 600 "$CW/.env"
+step 60 "Chatwoot: tải image và tạo cơ sở dữ liệu"
+compose_cw pull -q
+compose_cw run --rm rails bundle exec rails db:chatwoot_prepare
+step 66 "Chatwoot: khởi động"
+compose_cw up -d
+wait_http http://127.0.0.1:3000/api 300 || fail "Chatwoot không lên"
+step 69 "Chatwoot: tạo tài khoản quản trị, bot AI, hộp thư Website"
+DK cp "$BO/chatwoot-setup.rb" chatwoot-rails-1:/tmp/penta-setup.rb
+cw_out=$(DK exec -e ADMIN_EMAIL="$ADMIN_EMAIL" -e ADMIN_PASSWORD="$CW_ADMIN_PASSWORD" \
+              -e BOT_URL="http://penta-bridge:8100/webhooks/chatwoot" -e SITE_URL="http://localhost:8080" \
+              chatwoot-rails-1 bundle exec rails runner /tmp/penta-setup.rb)
+eval "$(grep -E '^PB_[A-Z_]+=[A-Za-z0-9_-]*$' <<<"$cw_out")"
+[ -n "${PB_BOT_TOKEN:-}" ] || fail "Không tạo được bot Chatwoot"
+DK cp "$SRC/apps/bridge/tao_nhan_chatwoot.rb" chatwoot-rails-1:/tmp/
+DK cp "$SRC/companies/mau/nhan_san_pham.txt" chatwoot-rails-1:/tmp/ 2>/dev/null || true
+DK exec -e ACCOUNT_ID="$PB_ACCOUNT_ID" chatwoot-rails-1 bundle exec rails runner /tmp/tao_nhan_chatwoot.rb
+DK cp "$SRC/apps/bridge/tao_kenh_voice_chatwoot.rb" chatwoot-rails-1:/tmp/
+voice=$(DK exec -e ACCOUNT_ID="$PB_ACCOUNT_ID" chatwoot-rails-1 bundle exec rails runner /tmp/tao_kenh_voice_chatwoot.rb \
+        | sed -n 's/^CHATWOOT_VOICE_INBOX_IDENTIFIER=//p')
+
+fi
+
+# ---------- 6. Mattermost ----------
+if has mattermost; then
+M="$SRC/stacks/mattermost/.env"
+[ -f "$M" ] || cp "$SRC/stacks/mattermost/.env.example" "$M"
+setenv "$M" MM_POSTGRES_PASSWORD "$MM_POSTGRES_PASSWORD"
+setenv "$M" MM_SITE_URL "http://localhost:8080/team"
+setenv "$M" MM_SITE_NAME "Penta Team Chat"
+chmod 600 "$M"
+step 74 "Mattermost (chat nội bộ): khởi động"
+compose_mm up -d
+wait_http http://127.0.0.1:8065/team/api/v4/system/ping 300 || fail "Mattermost không lên"
+step 78 "Mattermost: tạo quản trị, nhóm và khóa cho đăng nhập một lần"
+MMU=http://127.0.0.1:8065/team/api/v4
+curl -fsS -o /dev/null -X POST "$MMU/users" -H 'Content-Type: application/json' \
+     -d "{\"email\":\"$ADMIN_EMAIL\",\"username\":\"quantri\",\"password\":\"$MM_ADMIN_PASSWORD\",\"locale\":\"vi\"}" 2>/dev/null || true
+mm_tok=$(curl -fsS -D - -o /dev/null -X POST "$MMU/users/login" -H 'Content-Type: application/json' \
+         -d "{\"login_id\":\"$ADMIN_EMAIL\",\"password\":\"$MM_ADMIN_PASSWORD\"}" | tr -d '\r' | sed -n 's/^[Tt]oken: //p')
+[ -n "$mm_tok" ] || fail "Không đăng nhập được Mattermost"
+mmget() { curl -fsS -H "Authorization: Bearer $mm_tok" -H 'Content-Type: application/json' "$@"; }
+mm_uid=$(mmget "$MMU/users/me" | python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])')
+mmget "$MMU/teams/name/team" >/dev/null 2>&1 || \
+    mmget -X POST "$MMU/teams" -d '{"name":"team","display_name":"Penta Team","type":"I"}' >/dev/null
+if [ -z "${MM_ADMIN_TOKEN:-}" ]; then
+    MM_ADMIN_TOKEN=$(mmget -X POST "$MMU/users/$mm_uid/tokens" -d '{"description":"Penta ERP SSO"}' \
+                     | python3 -c 'import json,sys;print(json.load(sys.stdin)["token"])')
+    echo "MM_ADMIN_TOKEN=$MM_ADMIN_TOKEN" >> "$SEC"
+fi
+
+fi
+
+# ---------- 7. Nối ERPNext với Chatwoot, Mattermost (đăng nhập một lần) ----------
+if has erpnext && { has chatwoot || has mattermost; }; then
+step 82 "ERPNext: nối đăng nhập một lần sang Chatwoot và Mattermost"
+kvs=()
+has chatwoot && kvs+=("penta_chatwoot_platform_token=$PB_PLATFORM_TOKEN" "penta_chatwoot_internal_url=http://chatwoot:3000"
+                      "penta_chatwoot_url=http://localhost:3000" "penta_chatwoot_account_id=$PB_ACCOUNT_ID"
+                      "penta_chatwoot_admin_email=$ADMIN_EMAIL")
+has mattermost && kvs+=("penta_mattermost_admin_token=$MM_ADMIN_TOKEN" "penta_mattermost_sso_secret=$MM_SSO_SECRET"
+                        "penta_mattermost_internal_url=http://mattermost:8065/team" "penta_mattermost_url=/team"
+                        "penta_mattermost_team=team" "penta_mattermost_admin_email=$ADMIN_EMAIL")
+for kv in "${kvs[@]}"; do
+    bench set-config "${kv%%=*}" "${kv#*=}" >/dev/null
+done
+
+fi
+
+# ---------- 8. Bridge AI ----------
+if has bridge; then
+step 85 "Bridge AI: lấy khóa ERPNext và cấu hình"
+if has erpnext && [ -z "${ERP_API_KEY:-}" ]; then
+    keys=$(bench execute frappe.core.doctype.user.user.generate_keys --kwargs '{"user": "Administrator"}' | tail -n 1)
+    ERP_API_SECRET=$(python3 -c 'import json,sys;print(json.loads(sys.argv[1])["api_secret"])' "$keys")
+    ERP_API_KEY=$(bench execute frappe.db.get_value --args '["User", "Administrator", "api_key"]' | tail -n 1 | tr -d '"')
+    printf 'ERP_API_KEY=%s\nERP_API_SECRET=%s\n' "$ERP_API_KEY" "$ERP_API_SECRET" >> "$SEC"
+fi
+B="$SRC/apps/bridge/.env"
+[ -f "$B" ] || cp "$SRC/apps/bridge/.env.example" "$B"
+grep -q '^OPENAI_API_KEY=your_' "$B" && setenv "$B" OPENAI_API_KEY ""
+grep -q '^OPENAI_MODEL=your_' "$B" && setenv "$B" OPENAI_MODEL ""
+setenv "$B" ERPNEXT_API_KEY "${ERP_API_KEY:-}"
+setenv "$B" ERPNEXT_API_SECRET "${ERP_API_SECRET:-}"
+has erpnext || setenv "$B" SYNC_ERPNEXT_LEAD false
+setenv "$B" ERPNEXT_COMPANY ""
+setenv "$B" CHATWOOT_API_TOKEN "$PB_BOT_TOKEN"
+setenv "$B" CHATWOOT_ACCOUNT_ID "$PB_ACCOUNT_ID"
+setenv "$B" CHATWOOT_WEBHOOK_SECRET "$PB_BOT_SECRET"
+setenv "$B" CHATWOOT_VOICE_INBOX_IDENTIFIER "${voice:-}"
+setenv "$B" PUBLIC_ERP_URL "http://localhost:8080"
+setenv "$B" PUBLIC_CHATWOOT_URL "http://localhost:3000"
+setenv "$B" TELEGRAM_BOT_USERNAME ""
+setenv "$B" COMPANY mau
+chmod 600 "$B"
+[ -f "$SRC/apps/crm/.env" ] || { cp "$SRC/apps/crm/.env.example" "$SRC/apps/crm/.env"; setenv "$SRC/apps/crm/.env" GEMINI_API_KEY ""; }
+chmod 600 "$SRC/apps/crm/.env"
+mkdir -p "$SRC/apps/bridge/data"
+[ "$(stat -c %u "$SRC/apps/bridge/data")" = 10001 ] || DK run --rm -v "$SRC/apps/bridge/data:/d" alpine chown 10001 /d
+if grep -qE '^OPENAI_API_KEY=.+' "$B"; then
+    step 88 "Bridge AI: dựng và khởi động"
+    compose_br up -d --build
+else
+    # chưa có key AI: dựng sẵn nhưng chưa chạy (chạy thì khởi động lại liên tục)
+    step 88 "Bridge AI: dựng sẵn, chờ key AI"
+    compose_br up -d --build --no-start
+fi
+
+fi
+
+# ---------- 9. CRM thoại ----------
+if has crm; then
+step 92 "CRM thoại: cài thư viện Python"
+[ -x "$PS/crm-venv/bin/python" ] || python3 -m venv "$PS/crm-venv"
+grep -v '^pytest' "$SRC/apps/crm/requirements.txt" > "$PS/crm-req.txt"
+"$PS/crm-venv/bin/pip" install -q -r "$PS/crm-req.txt" || echo "(CRM thoại chưa cài được thư viện Python, bỏ qua; các phần khác vẫn chạy)"
+mkdir -p "$HOME/.config/systemd/user"
+cat > "$HOME/.config/systemd/user/penta-crm.service" <<EOF
+[Unit]
+Description=Penta Business - CRM thoại (http://127.0.0.1:8787)
+[Service]
+WorkingDirectory=$SRC/apps/crm
+ExecStart=$PS/crm-venv/bin/python main.py web --host 127.0.0.1 --port 8787
+Restart=on-failure
+[Install]
+WantedBy=default.target
+EOF
+systemctl --user daemon-reload
+if grep -qE '^GEMINI_API_KEY=.+' "$SRC/apps/crm/.env"; then systemctl --user enable --now penta-crm; fi
+
+fi
+
+# ---------- 10. Gắn vào PentaOS ----------
+step 96 "Thêm vào mục PentaApp"
+APPS="$HOME/.local/share/applications"; ICONS="$HOME/.local/share/icons/hicolor/scalable/apps"
+mkdir -p "$APPS" "$ICONS"
+for f in "$BO"/icons/*.svg; do install -m644 "$f" "$ICONS/"; done
+desk() {  # desk ID TÊN MÔ_TẢ URL ICON
+    cat > "$APPS/$1.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=$2
+Comment=$3
+Exec=xdg-open $4
+Icon=$5
+Categories=Office;
+X-PentaApp=true
+EOF
+}
+has erpnext && desk penta-erp "Penta ERP" "Kế toán, bán hàng, kho, nhân sự" "http://localhost:8080" penta-erp
+has chatwoot && desk penta-chatwoot "Penta Chat khách hàng" "Hộp thư chung: web, Facebook, Zalo, Telegram" "http://localhost:3000" penta-chatwoot
+has mattermost && desk penta-team "Penta Team Chat" "Chat nội bộ nhân viên" "http://localhost:8065/team" penta-team
+has crm && desk penta-crm "Penta CRM thoại" "Nghe cuộc gọi, nhận đơn bằng AI" "http://127.0.0.1:8787" penta-crm
+update-desktop-database "$APPS" 2>/dev/null || true
+
+# Thông tin đăng nhập: chỉ trên máy này
+umask 077
+cat > "$CONF/dang-nhap.txt" <<EOF
+Penta Business - thông tin đăng nhập (chỉ lưu trên máy này)
+
+ERPNext          http://localhost:8080        Administrator / $ERP_ADMIN_PASSWORD
+Chatwoot         http://localhost:3000        $ADMIN_EMAIL / $CW_ADMIN_PASSWORD
+Mattermost       http://localhost:8065/team   $ADMIN_EMAIL / $MM_ADMIN_PASSWORD
+Bridge AI        http://127.0.0.1:8100/health
+CRM thoại        http://127.0.0.1:8787        (cần GEMINI_API_KEY trong $SRC/apps/crm/.env)
+
+Còn thiếu để bot AI trả lời khách: điền OPENAI_BASE_URL, OPENAI_API_KEY, OPENAI_MODEL
+trong $SRC/apps/bridge/.env rồi chạy: penta-suite start business
+EOF
+umask 022
+echo "$(date -I) $WITH" > "$PS/installed"
+rm -f "$CACHE/$SUITE.update"      # penta-update đánh dấu có bản mới; vừa cập nhật xong thì bỏ
+
+step 100 "Xong"
+echo
+cat "$CONF/dang-nhap.txt"
+echo
+echo "Bước tiếp: mở Penta ERP, đăng nhập Administrator, làm Setup Wizard (tên công ty, VND, Asia/Ho_Chi_Minh)."

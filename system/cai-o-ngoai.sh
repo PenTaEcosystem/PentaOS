@@ -87,13 +87,17 @@ cai_o_ngoai() {
     may_moi_go_app "$MNT" "$WHO" || die "gỡ app chưa xong (xem ở trên)"
 
     echo "== 6/10 Thiết lập lần đầu"
-    mkdir -p "$MNT/etc/kernel" "$MNT/etc/dracut.conf.d" "$MNT/etc/penta" "$MNT/etc/systemd/system/graphical.target.wants" "$MNT/etc/systemd/system/systemd-boot-update.service.d"
+    mkdir -p "$MNT/etc/kernel" "$MNT/etc/dracut.conf.d" "$MNT/etc/penta" "$MNT/etc/udev/rules.d" "$MNT/etc/systemd/system/graphical.target.wants" "$MNT/etc/systemd/system/systemd-boot-update.service.d"
     printf 'UUID=%s  /efi  vfat  fmask=0137,dmask=0027  0 2\nUUID=%s  /  ext4  noatime  0 1\n' "$UE" "$UR" > "$MNT/etc/fstab"
     sed -E "s/root=UUID=[^ ]*/root=UUID=$UR/" /etc/kernel/cmdline > "$MNT/etc/kernel/cmdline"; grep -q "root=UUID=$UR" "$MNT/etc/kernel/cmdline"
     echo 'force_drivers+=" uas usb_storage "' > "$MNT/etc/dracut.conf.d/penta-usb.conf"
     # bảng phân vùng MBR: systemd chỉ nhận phân vùng khởi động trên GPT, phải nói rõ chỗ và bỏ bước kiểm tra đó
     printf 'BOOT_ROOT=/efi\nlayout=bls\n' > "$MNT/etc/kernel/install.conf"
     printf '[Service]\nEnvironment=SYSTEMD_RELAX_ESP_CHECKS=1\n' > "$MNT/etc/systemd/system/systemd-boot-update.service.d/penta-mbr.conf"
+    # gọn như Windows: mở ổ chỉ thấy thư mục người dùng, không hiện thư mục hệ thống (Ctrl+H để xem) và hai phân vùng dành cho TV
+    (cd "$MNT" && ls -A | grep -vxE 'home|\.hidden') > "$MNT/.hidden"; chmod 644 "$MNT/.hidden"
+    printf '# Không hiện OTO và APP trong trình quản lý tệp. Muốn hiện: xóa tệp này rồi khởi động lại.\nENV{ID_FS_UUID}=="%s|%s", ENV{UDISKS_IGNORE}="1"\n' \
+        "$(blkid -s UUID -o value "${O}1")" "$(blkid -s UUID -o value "${O}2")" > "$MNT/etc/udev/rules.d/90-penta-an-phan-vung.rules"
     echo PentaOS > "$MNT/etc/hostname"; sed -i -E 's/^(127\.0\.1\.1\s+).*/\1PentaOS/' "$MNT/etc/hosts"
     may_moi_may_la "$MNT"
     p=$MNT/usr/local/lib/penta-lan-dau; rm -rf "$p"; mkdir -p "$p"
