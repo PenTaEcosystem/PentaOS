@@ -3,7 +3,7 @@
 set -e
 D="$(cd "$(dirname "$0")" && pwd)"
 B="$D/backup"; mkdir -p "$B"
-for f in plasma-org.kde.plasma.desktop-appletsrc plasmashellrc kwinrc kglobalshortcutsrc kwinrulesrc; do
+for f in plasma-org.kde.plasma.desktop-appletsrc plasmashellrc kwinrc kglobalshortcutsrc kwinrulesrc kdeglobals; do
     [ -f "$HOME/.config/$f" ] && [ ! -f "$B/$f" ] && cp "$HOME/.config/$f" "$B/"
 done
 mkdir -p ~/.local/bin ~/.local/share/applications ~/.local/share/icons/hicolor/scalable/apps
@@ -28,6 +28,14 @@ install -Dm644 "$D/flow/penta-flow.svg" ~/.local/share/icons/hicolor/scalable/ap
 install -Dm644 "$D/flow/penta-flow.desktop" -t ~/.local/share/applications/
 install -Dm644 "$D"/system/user/penta-update.{service,timer} -t ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now penta-update.timer
 install -Dm644 "$D"/business/penta-business-start.{service,timer} -t ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable penta-business-start.timer
+# Giao diện tối, màu nhấn tím và hình nền của PentaOS
+mkdir -p ~/.local/share/plasma/look-and-feel ~/.local/share/wallpapers
+rm -rf ~/.local/share/plasma/look-and-feel/org.pentaos.desktop ~/.local/share/wallpapers/PentaOS
+cp -r "$D/system/look-and-feel/org.pentaos.desktop" ~/.local/share/plasma/look-and-feel/; cp -r "$D/system/wallpapers/PentaOS" ~/.local/share/wallpapers/
+plasma-apply-lookandfeel -a org.pentaos.desktop >/dev/null || true
+for k in AccentColor LastUsedCustomAccentColor; do kwriteconfig6 --file kdeglobals --group General --key $k 146,110,228; done      # lệnh dưới chỉ tô ngay, không ghi lại
+plasma-apply-colorscheme --accent-color "#926ee4" >/dev/null || true
+plasma-apply-wallpaperimage "$D/wallpaper/pentaos-chip.png" >/dev/null || true
 # Splash KDE -> ngũ giác PentaOS
 mkdir -p ~/.local/share/plasma/look-and-feel && rm -rf ~/.local/share/plasma/look-and-feel/org.pentaos.splash && cp -r "$D/system/splash/org.pentaos.splash" ~/.local/share/plasma/look-and-feel/
 printf "[KSplash]\nEngine=KSplashQML\nTheme=org.pentaos.splash\n" > ~/.config/ksplashrc
@@ -39,14 +47,23 @@ for w in org.pentaos.pentaai org.pentaos.dock; do
     kpackagetool6 -t Plasma/Applet -i "$D/plasmoid/$w" 2>/dev/null \
       || kpackagetool6 -t Plasma/Applet -u "$D/plasmoid/$w"
 done
-# PentaKuru v0.2.5 (server AI cổng 3899), tự mở khi đăng nhập
+# Penta Store và PentaKuru dựng sẵn nằm trong gói phát hành, không có trong git: máy chưa có thì lấy từ gói cùng phiên bản
+G="$D"; V="$(cat "$D/VERSION")"; U=https://github.com/PenTaEcosystem/PentaOS/releases/download/v$V; F=PentaOS-$V.tar.gz
+if [ ! -f "$D/pentakuru/pentakuru" ] && { [ ! -x ~/.local/opt/penta-store/penta-store ] || [ ! -x ~/.local/opt/pentakuru/pentakuru ]; }; then
+    G="$(mktemp -d)"; trap 'rm -rf "$G"' EXIT
+    (cd "$G" && curl -fsSLO "$U/$F" && curl -fsSLO "$U/SHA256SUMS.txt" && sha256sum -c --ignore-missing --quiet SHA256SUMS.txt \
+        && tar xzf "$F" --no-same-owner --strip-components=1) || echo "Chưa tải được gói $F"
+fi
 # Penta Store: kho app của PentaOS (PenTaEcosystem/PentaStore-App)
 for s in penta-store frappe-store craft-store; do      # ba kho, chung một file chạy
     install -Dm644 "$D/store/$s.svg" ~/.local/share/icons/hicolor/scalable/apps/$s.svg
     sed "s|/home/[^/]*/|$HOME/|g" "$D/store/$s.desktop" > ~/.local/share/applications/$s.desktop
 done
-[ -x "$HOME/.local/opt/penta-store/penta-store" ] || "$D/store/build.sh" || echo "Chưa dựng được Penta Store (cần Rust). Chạy lại: $D/store/build.sh"
+S="$HOME/.local/opt/penta-store"
+[ -x "$S/penta-store" ] || [ ! -f "$G/store/penta-store" ] || { install -Dm755 "$G/store/penta-store" "$S/penta-store"; cp "$G/store/commit" "$S/commit"; }
+[ -x "$S/penta-store" ] || "$D/store/build.sh" || echo "Chưa dựng được Penta Store (cần Rust). Chạy lại: $D/store/build.sh"
 
+# PentaKuru (server AI cổng 3899), tự mở khi đăng nhập: biểu tượng, giấy phép từ bản v0.2.5, tệp chạy theo gói PentaOS
 O="$HOME/.local/opt/pentakuru"
 if [ ! -x "$O/pentakuru" ]; then
     T="$(mktemp -d)"; U=https://github.com/PenTaEcosystem/pentakuruV7/releases/download/v0.2.5
@@ -55,6 +72,7 @@ if [ ! -x "$O/pentakuru" ]; then
     want="$(grep Full-Linux "$T/sums" | cut -d' ' -f1)"
     [ "$(sha256sum "$T/pk.tgz" | cut -d' ' -f1)" = "$want" ] || { echo "Sai checksum PentaKuru"; exit 1; }
     mkdir -p "$O" && tar xzf "$T/pk.tgz" -C "$O" && rm -rf "$T"
+    [ ! -f "$G/pentakuru/pentakuru" ] || { install -m755 "$G/pentakuru/pentakuru" "$O/pentakuru"; cp "$G/pentakuru/VERSION" "$O/VERSION"; }
 fi
 mkdir -p ~/.config/autostart
 sed "s|/home/[^/]*/|$HOME/|g" "$D/bin/pentakuru-autostart.desktop" > ~/.config/autostart/pentakuru.desktop
@@ -71,7 +89,6 @@ done
 kbuildsycoca6 >/dev/null 2>&1
 cp "$D/bin/kwinrulesrc" ~/.config/kwinrulesrc
 qdbus6 org.kde.KWin /KWin reconfigure
-plasma-apply-desktoptheme breeze-dark >/dev/null || true      # logo và chấm trang của dock màu trắng, cần thanh nền tối
 qdbus6 org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "$(cat "$D/bin/panel-setup.js")"
 # Plasmashell hay tự xếp lại thứ tự: dừng, đưa logo lên đầu thanh trên, bật lại
 systemctl --user stop plasma-plasmashell; sleep 1
@@ -83,4 +100,5 @@ mkdir -p ~/.config/systemd/user
 sed "s|%h/pentaos-shell|$D|" "$D/system/pentaphone-link.service" > ~/.config/systemd/user/pentaphone-link.service
 systemctl --user daemon-reload && systemctl --user enable --now pentaphone-link
 "$D/system/install-system.sh" || echo "Bỏ qua phần hệ thống (chạy lại sau: $D/system/install-system.sh)"
+setsid -f "$D/bin/pentakuru-launch" >/dev/null 2>&1 || true
 echo "Xong."

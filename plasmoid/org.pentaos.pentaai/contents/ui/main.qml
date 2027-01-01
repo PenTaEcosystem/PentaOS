@@ -14,6 +14,8 @@ PlasmoidItem {
     toolTipMainText: "PentaAI"
     toolTipSubText: "Bấm: menu (PentaAI, khóa, ngủ, tắt máy) · Phím Windows: chat"
     preferredRepresentation: fullRepresentation
+    // chữ và nét vẽ theo màu chữ của thanh: thanh tối ra trắng, thanh sáng ra đen
+    readonly property color chu: Kirigami.Theme.textColor
     activationTogglesExpanded: false
 
     function toggleChat() {
@@ -181,7 +183,8 @@ PlasmoidItem {
                 width: Math.max(16, Math.min(parent.width, parent.height) * 0.85)
                 height: width
                 fill: "#00000000"
-                line: "#f2f2f2"
+                line: root.chu
+                accent: root.chu
             }
             MouseArea {
                 id: logoArea
@@ -192,7 +195,7 @@ PlasmoidItem {
         Text {
             visible: root.activeApp.length > 0
             text: root.activeApp
-            color: "#f2f2f2"
+            color: root.chu
             font.pixelSize: 13
             font.weight: Font.DemiBold
             Layout.rightMargin: 6
@@ -215,7 +218,7 @@ PlasmoidItem {
                     anchors.fill: parent
                     anchors.topMargin: 1; anchors.bottomMargin: 1
                     radius: 5
-                    color: "#f2f2f2"
+                    color: root.chu
                     opacity: chip.modelData.active ? 0.22 : chipArea.containsMouse ? 0.14 : 0
                 }
                 Kirigami.Icon {
@@ -231,7 +234,7 @@ PlasmoidItem {
                     anchors.left: chipIcon.right; anchors.leftMargin: 3
                     anchors.verticalCenter: parent.verticalCenter
                     text: chip.modelData.wins.length
-                    color: "#f2f2f2"
+                    color: root.chu
                     font.pixelSize: 11; font.weight: Font.DemiBold
                 }
                 MouseArea {
@@ -256,7 +259,7 @@ PlasmoidItem {
             id: more
             visible: root.moreApps.length > 0
             text: "+" + root.moreApps.length
-            color: "#f2f2f2"
+            color: root.chu
             opacity: moreArea.containsMouse ? 1 : 0.7
             font.pixelSize: 11; font.weight: Font.DemiBold
             MouseArea { id: moreArea; anchors.fill: parent; anchors.margins: -4; hoverEnabled: true; onClicked: root.openList("+", more) }

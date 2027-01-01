@@ -19,10 +19,14 @@ goi() {
     # Penta Store dựng sẵn (store/build.sh), để máy người dùng có kho mới mà không cần Rust
     [ -x ~/.local/opt/penta-store/penta-store ] || die "chưa dựng Penta Store, chạy store/build.sh"
     install -m755 ~/.local/opt/penta-store/penta-store "$r/store/penta-store"; cp ~/.local/opt/penta-store/commit "$r/store/commit"
+    # PentaKuru đúng bản đang chạy trên máy này: bản v0.2.5 công khai chưa nhận phím tắt Alt+A/S/N/Z/T/Q
+    [ -x ~/.local/opt/pentakuru/pentakuru ] || die "chưa có PentaKuru"
+    install -Dm755 ~/.local/opt/pentakuru/pentakuru "$r/pentakuru/pentakuru"; cp ~/.local/opt/pentakuru/VERSION "$r/pentakuru/VERSION"
     # Penta Business là gói riêng, người dùng cài từ Penta Store khi cần
     mv "$r/business" "$t/PentaBusiness-$v"; cp "$r/VERSION" "$t/PentaBusiness-$v/"
     # không bao giờ phát hành khóa hay địa chỉ máy riêng. goc/: tài liệu mẫu của bên khác; cai-moi-hdd.sh: chính là mẫu dò
     f=$(. system/cai-moi-hdd.sh; grep -rIlE --exclude-dir=goc --exclude=cai-moi-hdd.sh "$KEYS" "$t" || true; grep -rIlPz --exclude-dir=goc "$PEM" "$t" || true
+        grep -alE "$KEYS" "$r/store/penta-store" "$r/pentakuru/pentakuru" || true
         find "$t" \( -name may-tinh.js -o -name '*.keystore' -o -name '*.pass' -o -name '.env' -o -name '*.bak*' \))
     [ -z "$f" ] || die "gói có thứ không được công khai:"$'\n'"$f"
     tar czf "$RA/PentaOS-$v.tar.gz" --owner=0 --group=0 -C "$t" "PentaOS-$v"

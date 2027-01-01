@@ -20,6 +20,8 @@ import org.kde.taskmanager as TaskManager
 PlasmoidItem {
     id: root
     preferredRepresentation: fullRepresentation
+    // chữ và nét vẽ theo màu chữ của thanh: thanh tối ra trắng, thanh sáng ra đen
+    readonly property color chu: Kirigami.Theme.textColor
     // đang mở ô chọn app: giữ panel không tự ẩn
     Plasmoid.status: picker.visible ? PlasmaCore.Types.AcceptingInputStatus : PlasmaCore.Types.ActiveStatus
 
@@ -287,7 +289,7 @@ PlasmoidItem {
                     Rectangle {
                         anchors.centerIn: parent
                         width: root.page === parent.index ? 5 : 3; height: width; radius: width / 2
-                        color: "#f2f2f2"
+                        color: root.chu
                         opacity: root.page === parent.index ? 1 : 0.45
                     }
                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.page = parent.index }
@@ -330,8 +332,8 @@ PlasmoidItem {
                     width: dock.iconSize + 6
                     height: width
                     radius: 8
-                    color: dockDrop.containsDrag && dockDrop.slotAt === cellItem.index ? "#33ffffff" : "transparent"
-                    border.color: cellItem.empty ? "#ccf2f2f2" : "#44f2f2f2"
+                    color: dockDrop.containsDrag && dockDrop.slotAt === cellItem.index ? Qt.alpha(root.chu, 0.2) : "transparent"
+                    border.color: cellItem.empty ? Qt.alpha(root.chu, 0.8) : Qt.alpha(root.chu, 0.27)
                     border.width: 1.5
                 }
                 // ô trống: bấm để chọn app; ô có app: icon nằm đè lên (xem Repeater bên dưới)
@@ -347,7 +349,7 @@ PlasmoidItem {
                     anchors.verticalCenterOffset: -2
                     text: cellItem.index + 1
                     font.pixelSize: 13
-                    color: "#ccf2f2f2"
+                    color: Qt.alpha(root.chu, 0.8)
                 }
             }
         }
@@ -388,7 +390,7 @@ PlasmoidItem {
                     width: app.model.IsActive ? 10 : 4
                     height: 4
                     radius: 2
-                    color: "#f2f2f2"
+                    color: root.chu
                     opacity: app.model.IsActive ? 1 : 0.6
                     Behavior on width { NumberAnimation { duration: 120 } }
                 }

@@ -19,6 +19,12 @@ S="$HOME/.local/opt/penta-store"
 if [ -f "$D/store/penta-store" ] && ! cmp -s "$D/store/penta-store" "$S/penta-store"; then
     install -Dm755 "$D/store/penta-store" "$S/penta-store.new"; mv "$S/penta-store.new" "$S/penta-store"; cp "$D/store/commit" "$S/commit"
 fi
+# PentaKuru dựng sẵn cũng vậy. Máy đã có PentaKuru mới hơn từ GitHub thì để yên.
+K="$HOME/.local/opt/pentakuru"; kuru=0
+if [ -f "$D/pentakuru/pentakuru" ] && ! cmp -s "$D/pentakuru/pentakuru" "$K/pentakuru" &&
+   [ "$(cat "$K/VERSION" "$D/pentakuru/VERSION" 2>/dev/null | sort -V | tail -1)" = "$(cat "$D/pentakuru/VERSION")" ]; then
+    install -Dm755 "$D/pentakuru/pentakuru" "$K/pentakuru.new"; mv "$K/pentakuru.new" "$K/pentakuru"; cp "$D/pentakuru/VERSION" "$K/VERSION"; kuru=1
+fi
 install -m644 "$D/system/user/penta-update.service" "$D/system/user/penta-update.timer" "$D/system/pentaphone-link.service" -t "$U"
 
 # thành phần của Plasma: chỉ chép và chỉ mở lại thanh panel khi có thay đổi
@@ -49,5 +55,8 @@ if ! pgrep -f -- "claude -p .*PentaAI" >/dev/null; then
     B=$(pgrep -f '^(/usr/bin/)?python3 .*pentaai-bridge' | head -1 || true)
     if [ -n "$B" ] && ! pgrep -P "$B" >/dev/null; then kill "$B" || true; sleep 0.5; mo "$D/bin/pentaai-bridge"; fi
 fi
+# dock của PentaKuru còn nguyên mặc định: mở lại nó một lần để thấy ngay dock của PentaOS (pentakuru-cli-default đặt lúc mở)
+[ -e "$HOME/.local/share/pentaos/dock-pentakuru" ] || ! grep -qF 'dock_icons:[Note,Search,Ai,Translate]' "$HOME/.local/share/penteye/app.ron" 2>/dev/null || kuru=1
+if [ "$kuru" = 1 ] && pgrep -x pentakuru >/dev/null; then pkill -x pentakuru || true; sleep 1; mo "$D/bin/pentakuru-launch"; fi
 [ "$doi" = 0 ] || qdbus6 org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || true
 [ "$panel" = 0 ] || systemctl --user try-restart plasma-plasmashell || true
