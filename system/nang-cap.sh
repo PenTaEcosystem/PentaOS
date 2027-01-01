@@ -41,11 +41,13 @@ systemctl --user daemon-reload
 systemctl --user enable --now penta-update.timer >/dev/null 2>&1 || true
 systemctl --user enable pentaphone-link >/dev/null 2>&1 || true
 systemctl --user restart pentaphone-link || true
+# mở chương trình nền ở dịch vụ riêng: cập nhật chạy trong dịch vụ tạm, xong là systemd tắt mọi tiến trình con của nó
+mo() { systemd-run --user --collect -q -p KillMode=process "$1" >/dev/null 2>&1 8>&- || true; }
 # khung chat và cầu nối AI: tắt bản cũ, bấm phím Windows là bản mới mở. Đang trả lời dở thì để yên.
 if ! pgrep -f -- "claude -p .*PentaAI" >/dev/null; then
     pkill -f '^qml6 --transparent .*/chat/main\.qml' || true
     B=$(pgrep -f '^(/usr/bin/)?python3 .*pentaai-bridge' | head -1 || true)
-    if [ -n "$B" ] && ! pgrep -P "$B" >/dev/null; then kill "$B" || true; sleep 0.5; setsid -f "$D/bin/pentaai-bridge" >/dev/null 2>&1 8>&- || true; fi
+    if [ -n "$B" ] && ! pgrep -P "$B" >/dev/null; then kill "$B" || true; sleep 0.5; mo "$D/bin/pentaai-bridge"; fi
 fi
 [ "$doi" = 0 ] || qdbus6 org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || true
 [ "$panel" = 0 ] || systemctl --user try-restart plasma-plasmashell || true

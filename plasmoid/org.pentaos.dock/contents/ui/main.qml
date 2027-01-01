@@ -45,9 +45,11 @@ PlasmoidItem {
         "applications:org.kde.konsole.desktop", "applications:org.kde.dolphin.desktop",
         "applications:systemsettings.desktop"
     ]
+    // app đã ghim nhưng không còn trên máy: coi như ô trống để bấm chọn app khác
+    function gone(id) { return id.startsWith("applications:") && root.allApps.length > 0 && !root.allApps.some(a => a.id === id) }
     // pinnedApps: đúng maxPins phần tử theo ô, "" = ô trống
     readonly property var pins: {
-        const p = (Plasmoid.configuration.pinnedApps || []).slice(0, root.maxPins)
+        const p = (Plasmoid.configuration.pinnedApps || []).slice(0, root.maxPins).map(x => root.gone(x) ? "" : x)
         while (p.length < root.maxPins) p.push("")
         return p
     }
@@ -95,7 +97,7 @@ PlasmoidItem {
         launcherList: root.launchers
     }
 
-    // Cập nhật xếp hạng lúc khởi động và mỗi 10 phút
+    // Cập nhật xếp hạng và danh sách app lúc khởi động và mỗi 10 phút
     P5Support.DataSource {
         id: exec
         engine: "executable"
@@ -111,10 +113,13 @@ PlasmoidItem {
     }
     Timer {
         interval: 10 * 60 * 1000
-        running: !root.custom
+        running: true
         repeat: true
         triggeredOnStart: true
-        onTriggered: exec.connectSource(exec.cmd)
+        onTriggered: {
+            if (!root.custom) exec.connectSource(exec.cmd)
+            if (root.editable) appsExec.connectSource(appsExec.cmd)
+        }
     }
 
     // ---------- ô chọn app cho một ô của dock ----------

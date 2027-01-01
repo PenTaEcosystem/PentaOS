@@ -4,7 +4,8 @@ import json, os, sqlite3, configparser, sys
 
 N = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 5   # dock gọi với 10 để có app bù khi đã ghim
 DEFAULTS = ["org.kde.dolphin.desktop", "org.kde.konsole.desktop", "firefox.desktop",
-            "com.microsoft.VSCode.desktop", "systemsettings.desktop"]
+            "com.microsoft.VSCode.desktop", "systemsettings.desktop",
+            "penta-store.desktop", "craft-store.desktop", "org.kde.kate.desktop"]      # máy mới chưa có gì để xếp hạng: đủ 5 ô
 SKIP = {"pentaai.desktop", "pentakuru.desktop", "org.kde.plasmashell.desktop",
         "org.kde.krunner.desktop", "org.kde.spectacle.desktop"}
 

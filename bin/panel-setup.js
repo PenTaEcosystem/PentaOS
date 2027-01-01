@@ -15,12 +15,16 @@ for (var i = 0; i < ws.length; i++) {
     if (ws[i].type == DOCK_WIDGET && !tasks) tasks = ws[i];
     else ws[i].remove();
 }
-if (!tasks) tasks = dock.addWidget(DOCK_WIDGET);
+if (!tasks) {
+    tasks = dock.addWidget(DOCK_WIDGET);
+    tasks.currentConfigGroup = ["General"];
+    tasks.writeConfig("mode", "both");          // trang đầu: app dùng nhiều; lăn chuột: các ô tự chọn
+}
 dock.height = 56;
 dock.lengthMode = "fit";
 dock.alignment = "center";
 dock.floating = true;
-dock.hiding = "none";
+dock.hiding = "autohide";          // đưa chuột xuống mép dưới thì hiện
 
 // ---- Thanh trên: logo bên trái, khay + đồng hồ bên phải ----
 if (!top) {

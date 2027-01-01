@@ -71,6 +71,7 @@ done
 kbuildsycoca6 >/dev/null 2>&1
 cp "$D/bin/kwinrulesrc" ~/.config/kwinrulesrc
 qdbus6 org.kde.KWin /KWin reconfigure
+plasma-apply-desktoptheme breeze-dark >/dev/null || true      # logo và chấm trang của dock màu trắng, cần thanh nền tối
 qdbus6 org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "$(cat "$D/bin/panel-setup.js")"
 # Plasmashell hay tự xếp lại thứ tự: dừng, đưa logo lên đầu thanh trên, bật lại
 systemctl --user stop plasma-plasmashell; sleep 1
