@@ -90,6 +90,7 @@ kbuildsycoca6 >/dev/null 2>&1
 cp "$D/bin/kwinrulesrc" ~/.config/kwinrulesrc
 qdbus6 org.kde.KWin /KWin reconfigure
 qdbus6 org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "$(cat "$D/bin/panel-setup.js")"
+mkdir -p ~/.local/share/pentaos && touch ~/.local/share/pentaos/dock-tu-an      # dock đã tự ẩn, lần cập nhật sau không đặt lại
 # Plasmashell hay tự xếp lại thứ tự: dừng, đưa logo lên đầu thanh trên, bật lại
 systemctl --user stop plasma-plasmashell; sleep 1
 python3 "$D/bin/fix-order.py"

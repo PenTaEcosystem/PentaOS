@@ -51,6 +51,7 @@ cp "$T/sums" "$S"; B add business --with crm; dat "bấm Cài thì tải Penta B
 B status business; dat "các lệnh khác chuyển thẳng tới bộ đã tải" 'grep -q "GIA status business" "$T/ra"'
 dat "cập nhật mang theo Penta Store dựng sẵn và Craft Store" '[ "$("$HOME/.local/opt/penta-store/penta-store")" = moi ] && grep -q -- "--craft" "$HOME/.local/share/applications/craft-store.desktop"'
 K="$HOME/.local/opt/pentakuru"; dat "cập nhật mang theo PentaKuru của PentaOS" '[ "$(cat "$K/pentakuru" "$K/VERSION")" = "kuru-moiv0.2.5" ]'; printf kuru-github > "$K/pentakuru"; echo v0.10.0 > "$K/VERSION"
+dat "cài lên ổ khác thì đánh dấu dock đã tự ẩn" '[ -e "$HOME/.local/share/pentaos/dock-tu-an" ]'
 dat "ẩn thư mục hệ thống trong thư mục nhà" 'grep -qx pentaos-shell "$HOME/.hidden"'; echo rieng > "$HOME/.hidden"
 U --quay-lai; dat "quay lại 1.0.0" '[ "$(phien)" = 1.0.0 ]'
 : > "$T/thong-bao"; U --hoi; dat "không hỏi lại bản vừa bỏ" '! grep -q "A cai" "$T/thong-bao"'

@@ -73,15 +73,15 @@ store_update() {
 # ---------- 2. App trong Store ----------
 apps_update() {
     [ -x "$OPT/penta-store" ] || return
-    local out ok=() ask=() err=()
+    local out kind name rest kho="" ok=() ask=() err=()
     out=$( [ -f "$HOME/.config/pentastore/env" ] && set -a && . "$HOME/.config/pentastore/env" && set +a
            "$OPT/penta-store" update --auto 2>/dev/null )
     echo "$out"
     while IFS='|' read -r kind name rest; do
-        case "$kind" in OK) ok+=("$name $rest") ;; ASK) ask+=("$name") ;; ERR) err+=("$name") ;; esac
+        case "$kind" in OK) ok+=("$name $rest") ;; ASK) ask+=("$name"); [[ $kho == *"$rest"* ]] || kho+="${kho:+, }$rest" ;; ERR) err+=("$name") ;; esac
     done <<<"$out"
     [ ${#ok[@]} -gt 0 ] && note "Đã cập nhật ${#ok[@]} app" "$(printf '%s, ' "${ok[@]}" | sed 's/, $//')"
-    [ ${#ask[@]} -gt 0 ] && note "${#ask[@]} app có bản mới" "Mở Penta Store → Cập nhật: $(printf '%s, ' "${ask[@]}" | sed 's/, $//')"
+    [ ${#ask[@]} -gt 0 ] && note "${#ask[@]} app có bản mới" "$(printf '%s, ' "${ask[@]}" | sed 's/, $//'). Mở $kho, vào mục Cập nhật."
     [ ${#err[@]} -gt 0 ] && note "Không cập nhật được ${#err[@]} app" "$(printf '%s, ' "${err[@]}" | sed 's/, $//'). Xem $LOG"
     return 0
 }

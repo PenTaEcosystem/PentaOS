@@ -42,7 +42,11 @@ dong_bo "$D/kwin/pentaos-placement" "$HOME/.local/share/kwin/scripts/pentaos-pla
 # thư mục của hệ thống và thư mục ít dùng: trình quản lý tệp không hiện (Ctrl+H để xem). Người dùng sửa rồi thì giữ nguyên.
 [ -e "$HOME/.hidden" ] || printf '%s\n' pentaos-shell Mẫu Công "Dự án" Templates Public Projects > "$HOME/.hidden"
 
-[ "$PHIEN" = 1 ] || exit 0
+# dock dưới: PentaOS 1.1.0 trở về trước cài kiểu luôn hiện. Đổi sang tự ẩn đúng một lần, sau đó người dùng chỉnh sao thì giữ vậy.
+AN="$HOME/.local/share/pentaos/dock-tu-an"; mkdir -p "${AN%/*}"
+[ "$PHIEN" = 1 ] || { touch "$AN"; exit 0; }      # cài lên ổ khác: dock chép sang đã tự ẩn sẵn
+[ -e "$AN" ] || ! qdbus6 org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript 'panels().forEach(function (p) {
+    if (p.location == "bottom" && p.hiding == "none" && p.widgets("org.pentaos.dock").length) p.hiding = "autohide" })' >/dev/null 2>&1 || touch "$AN"
 systemctl --user daemon-reload
 systemctl --user enable --now penta-update.timer >/dev/null 2>&1 || true
 systemctl --user enable pentaphone-link >/dev/null 2>&1 || true

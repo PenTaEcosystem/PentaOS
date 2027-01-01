@@ -53494,6 +53494,359 @@ index fd58dff..0a8e9e1 100644
      {"id": "sally", "name": "Sally", "category": "assistant", "license": "GPL-3.0", "repo": "https://github.com/PenTaEcosystem/Sally",
       "summary": "Ghi biên bản và dịch trực tiếp cuộc họp.",
       "description": "Cửa sổ nổi gọn nhẹ thu âm hệ thống và micro, hiện lời gốc phía trên bản dịch trực tiếp, rồi lưu cuộc họp thành file Markdown.",
+diff --git a/scripts/penta-frappe b/scripts/penta-frappe
+new file mode 100755
+index 0000000..545859c
+--- /dev/null
++++ b/scripts/penta-frappe
+@@ -0,0 +1,347 @@
++#!/usr/bin/env bash
++# Đi kèm Frappe Store: Store tự ghi file này vào ~/.local/bin và cập nhật theo bản Store. Sửa tại scripts/penta-frappe trong repo.
++# PentaOS: một máy chủ Frappe dùng chung, cài app nào thì thêm app đó vào. Frappe Store gọi lệnh này khi bấm Cài đặt.
++#   penta-frappe list            các app cài được
++#   penta-frappe ai crm          clone mã về ~/Frappe/crm rồi mở AI tại đó để deploy (nút Cài đặt gọi lệnh này)
++#   penta-frappe add crm         deploy từ mã trong ~/Frappe (lần đầu dựng luôn máy chủ); app cần kèm thì tự cài
++#   penta-frappe status          đã cài gì, máy chủ có chạy không
++#   penta-frappe start | stop
++#   penta-frappe remove crm      gỡ app, dữ liệu của nó, image và bộ nhớ đệm; gỡ app cuối thì dọn cả máy chủ
++#   penta-frappe remove all      gỡ tất cả. Trước khi gỡ luôn sao lưu dữ liệu vào ~/Frappe/_sao-luu. Thêm --yes để không hỏi lại
++#   penta-frappe password        tài khoản đăng nhập
++# Chạy lại "add" được nhiều lần, dữ liệu giữ nguyên. Tiến độ ghi vào ~/.cache/penta-frappe/progress ("phần trăm|việc đang làm").
++set -Eeuo pipefail
++export PATH="$HOME/.local/bin:$PATH"                 # AI gọi lại lệnh này theo tên
++
++NAME="${PENTA_FRAPPE_NAME:-penta-frappe}"            # đổi tên + cổng để dựng máy chủ thử tách hẳn bản thật
++PORT="${PENTA_FRAPPE_PORT:-8090}"
++DIR="$HOME/.local/share/penta/${NAME#penta-}"        # compose.yaml, Dockerfile, danh sách app đã cài
++CONF="$HOME/.config/penta/${NAME#penta-}"            # mật khẩu: chỉ nằm trên máy này
++CACHE="$HOME/.cache/$NAME"
++SRC="${PENTA_FRAPPE_SRC:-$HOME/Frappe}"               # mã nguồn clone về, mỗi app một thư mục
++PROG="$CACHE/progress"; LOG="$CACHE/install.log"
++ENVF="$CONF/secrets.env"; DONE="$DIR/installed"; LIST="$DIR/apps"
++BASE="${PENTA_FRAPPE_BASE:-frappe/erpnext:v16.63.0}"                       # đã có Frappe 16 + ERPNext
++SITE=frontend
++URL="http://localhost:$PORT"
++
++# id | tên thư mục app | nhánh | repo | app cần có trước
++APPS="
++framework|frappe|-|-|
++erpnext|erpnext|-|-|
++hrms|hrms|version-16|https://github.com/frappe/hrms|erpnext
++lending|lending|version-16|https://github.com/frappe/lending|erpnext
++crm|crm|version-16|https://github.com/frappe/crm|
++telephony|telephony|develop|https://github.com/frappe/telephony|
++helpdesk|helpdesk|version-16|https://github.com/frappe/helpdesk|telephony
++payments|payments|version-16|https://github.com/frappe/payments|
++webshop|webshop|version-16|https://github.com/frappe/webshop|erpnext payments
++suite|suite|develop|https://github.com/frappe/suite|
++raven|raven|main|https://github.com/The-Commit-Company/raven|
++gameplan|gameplan|main|https://github.com/frappe/gameplan|
++wiki|wiki|develop|https://github.com/frappe/wiki|
++lms|lms|version-16|https://github.com/frappe/lms|payments
++education|education|version-16|https://github.com/frappe/education|erpnext
++marley|healthcare|version-16|https://github.com/earthians/marley|erpnext
++builder|builder|master|https://github.com/frappe/builder|
++insights|insights|main|https://github.com/frappe/insights|
++print-designer|print_designer|main|https://github.com/frappe/print_designer|
++"
++row()   { grep -m1 "^$1|" <<<"$APPS"; }
++field() { row "$1" | cut -d'|' -f"$2"; }
++has()   { [ -f "$1" ] && grep -qxF -- "$2" "$1"; }
++
++CMD="${1:-}"; APP="${2:-}"
++if [ -z "${PENTA_FRAPPE_NG:-}" ] && [ -S /var/run/docker.sock ] && ! docker info >/dev/null 2>&1 \
++   && getent group docker | grep -qw "$USER" && ! id -nG | grep -qw docker; then
++    export PENTA_FRAPPE_NG=1                         # vừa được thêm vào nhóm docker, chưa đăng nhập lại
++    { printf 'exec'; printf ' %q' "$(readlink -f "$0")" "$@"; echo; } | newgrp docker
++    exit $?
++fi
++DC() { docker compose -p "$NAME" -f "$DIR/compose.yaml" --env-file "$ENVF" "$@"; }
++bench() { DC exec -T backend bench --site "$SITE" "$@"; }
++up_http() { curl -fsS -m 5 -o /dev/null "$URL/api/method/ping" 2>/dev/null; }
++
++case "$CMD" in
++    list) cut -d'|' -f1 <<<"$APPS" | grep . ; exit ;;
++    status)
++        [ -s "$DONE" ] || { echo "chưa cài"; exit 1; }
++        echo "đã cài: $(paste -sd' ' "$DONE")"; up_http && echo "đang chạy: $URL" || echo "đang dừng"; exit ;;
++    password)
++        [ -f "$ENVF" ] || { echo "chưa cài"; exit 1; }
++        echo "Địa chỉ:   $URL"; echo "Tài khoản: Administrator"; echo "Mật khẩu:  $(sed -n 's/^ADMIN_PASSWORD=//p' "$ENVF")"; exit ;;
++    start|stop)
++        [ -s "$DONE" ] || { echo "chưa cài"; exit 1; }
++        if [ "$CMD" = start ]; then DC up -d; else DC stop; fi; exit ;;
++    add|ai) row "$APP" >/dev/null || { echo "Không có app '$APP'. Xem: penta-frappe list"; exit 2; } ;;
++    remove) [ "$APP" = all ] || row "$APP" >/dev/null || { echo "Không có app '$APP'. Xem: penta-frappe list"; exit 2; } ;;
++    *) sed -n '3,12p' "$0"; exit 2 ;;
++esac
++
++# ---------- cài và gỡ ----------
++mkdir -p "$CACHE" "$DIR" "$CONF"; chmod 700 "$CONF"
++exec 9>"$CACHE/lock"; flock -n 9 || { echo "Đang có một lần cài khác chạy."; exit 1; }
++exec > >(tee -a "$LOG") 2>&1
++step() { echo "$1|$2" > "$PROG"; printf '\n\033[1m== [%s%%] %s\033[0m\n' "$1" "$2"; }
++fail() { trap - ERR; echo "err|$1" > "$PROG"; printf '\n\033[31mLỗi: %s\033[0m\nXem nhật ký: %s\n' "$1" "$LOG"; exit 1; }
++trap 'fail "bước \"$(cut -d"|" -f2 "$PROG" 2>/dev/null)\" không chạy được (dòng $LINENO)"' ERR
++echo "==== $(date) $NAME $CMD $APP"
++
++# mỗi app một lớp: thêm app mới thì các lớp cũ lấy lại từ bộ nhớ đệm, không dựng lại
++write_dockerfile() {
++    {
++        echo "# syntax=docker/dockerfile:1"; echo "FROM $BASE"
++        echo 'ENV PATH="/home/frappe/.nvm/current/bin:${PATH}"'
++        echo 'WORKDIR /home/frappe/frappe-bench'
++        echo 'RUN ln -sfn /home/frappe/frappe-bench/assets sites/assets && ls -1 apps > sites/apps.txt'
++        while read -r a; do
++            d=$(field "$a" 2)
++            echo "RUN --mount=type=bind,from=penta-frappe-src,source=$a,target=/src/$d git config --global --add safe.directory '*' \\"
++            echo " && bench get-app --skip-assets file:///src/$d \\"
++            echo " && ls -1 apps > sites/apps.txt && bench build --app $d --production \\"
++            echo " && find apps/$d -name node_modules -prune -exec rm -rf {} + && rm -rf /home/frappe/.cache apps/$d/.git"
++        done < "$1"
++    } > "$DIR/Dockerfile"
++}
++build_image() {
++    docker build --progress plain --build-context "penta-frappe-src=$SRC" -t "$NAME:moi" "$DIR"
++    docker tag "$NAME:moi" "$NAME:latest"; docker rmi "$NAME:moi" >/dev/null
++}
++# các app phải có trước app $1, rồi tới chính nó
++NEED=()
++plan() { local d; for d in $(field "$1" 5); do plan "$d"; done; [[ " ${NEED[*]-} " == *" $1 "* ]] || NEED+=("$1"); }
++
++# xoá bộ nhớ đệm dựng của Docker. $1=tất cả: mọi lớp Frappe và lớp nền của chúng; $1=<thư mục app>: lớp của app đó và các lớp chồng trên nó.
++# Chỉ xoá theo từng mã, không đụng bộ nhớ đệm của dự án khác (lớp còn được dùng thì Docker tự giữ lại).
++drop_cache() {
++    local ids id left before=-1
++    ids=$(docker buildx du --verbose 2>/dev/null | python3 -c '
++import re, sys
++want, par, desc = sys.argv[1], {}, {}
++for b in re.split(r"\n(?=ID:)", sys.stdin.read()):
++    m = re.match(r"ID:\s*(\S+)", b)
++    if not m: continue
++    p = re.search(r"^Parents?:(.*(?:\n - .*)*)", b, re.M); d = re.search(r"^Description:(.*)", b, re.M)
++    par[m[1]] = re.findall(r"[a-z0-9]{20,}", p[1]) if p else []
++    desc[m[1]] = d[1].strip() if d else ""
++hit = {i for i in par if re.search(r"frappe" if want == "all" else r"file:///src/%s\b" % re.escape(want), desc[i])}
++todo = list(hit)
++while todo:
++    x = todo.pop()
++    kids = [k for k in par if x in par[k]]
++    # gỡ hết: lớp nền + lớp trung gian không tên; gỡ một app: các lớp chồng trên nó
++    for n in (par[x] + [k for k in kids if not desc[k]] if want == "all" else kids):
++        if n in par and n not in hit: hit.add(n); todo.append(n)
++print(*sorted(hit), sep="\n")' "$1")
++    while [ -n "$ids" ]; do                  # lớp trên phải đi trước nên xoá nhiều lượt, tới khi không bớt được nữa
++        left=$(docker buildx du --verbose 2>/dev/null | awk '/^ID:/{print $2}' | grep -xF -- "$ids" || true)
++        [ -n "$left" ] && [ "$(wc -l <<<"$left")" != "$before" ] || break
++        before=$(wc -l <<<"$left")
++        for id in $left; do docker builder prune -af --filter "id=$id" >/dev/null 2>&1 || true; done
++    done
++}
++
++# xoá mã đã clone, trừ khi trong đó có phần tự sửa
++drop_src() {
++    local d="$SRC/$1"
++    [ -d "$d/.git" ] || return 0
++    if [ -n "$(git -C "$d" status --porcelain)$(git -C "$d" log --oneline '@{u}..' 2>&1)$(git -C "$d" stash list)" ]; then
++        echo "Giữ lại $d vì có phần bạn đã sửa."
++    else rm -rf "$d"; fi
++}
++
++backup() {
++    local to="$SRC/_sao-luu/$(date +%Y%m%d-%H%M%S)"
++    step 10 "Sao lưu dữ liệu"
++    DC up -d backend
++    DC exec -T backend test -f "sites/$SITE/penta-ok" || { echo "Chưa có dữ liệu để sao lưu."; return 0; }
++    DC exec -T backend rm -rf /tmp/penta-bk
++    bench backup --with-files --backup-path /tmp/penta-bk
++    (umask 077; mkdir -p "$to"); DC cp backend:/tmp/penta-bk/. "$to"
++    [ -n "$(ls -A "$to")" ] || fail "không sao lưu được nên chưa gỡ gì"
++    echo "Đã sao lưu vào $to"
++}
++
++remove_all() {
++    if [ -f "$DIR/compose.yaml" ] && [ -f "$ENVF" ]; then
++        if docker image inspect "$NAME:latest" >/dev/null 2>&1 && docker volume inspect "${NAME}_sites" >/dev/null 2>&1; then backup; fi
++        step 50 "Dừng và xoá máy chủ Frappe"
++        DC down -v --remove-orphans
++    fi
++    step 70 "Xoá image"
++    for i in "$NAME:moi" "$NAME:latest" "$BASE" mariadb:11.8 redis:8.6-alpine; do docker rmi "$i" >/dev/null 2>&1 || true; done   # image app khác đang dùng thì Docker không cho xoá
++    step 80 "Xoá bộ nhớ đệm"
++    drop_cache all
++    step 95 "Xoá mã nguồn và cấu hình"
++    for i in $("$0" list); do drop_src "$i"; done
++    rmdir "$SRC" 2>/dev/null || true
++    rm -rf "$DIR" "$CONF"
++}
++
++remove_one() {
++    local a d gone=("$APP") left rebuild=""
++    left=$(grep -vxF -- "$APP" "$DONE")
++    for a in $left; do NEED=(); plan "$a"; [[ " ${NEED[*]} " != *" $APP "* ]] || fail "$a đang cần $APP. Gỡ $a trước"; done
++    for d in telephony payments; do          # app đi kèm, không còn ai cần thì gỡ luôn
++        grep -qxF "$d" <<<"$left" || continue
++        NEED=(); for a in $(grep -vxE "telephony|payments" <<<"$left"); do plan "$a"; done
++        [[ " ${NEED[*]-} " == *" $d "* ]] || { gone+=("$d"); left=$(grep -vxF "$d" <<<"$left" || true); }
++    done
++    if [ -z "$(grep -vx framework <<<"$left" || true)" ]; then remove_all; return; fi
++    backup
++    step 40 "Gỡ ${gone[*]} khỏi máy chủ"
++    for a in "${gone[@]}"; do
++        bench uninstall-app "$(field "$a" 2)" --yes --no-backup
++        if has "$LIST" "$a"; then rebuild=1; grep -vxF -- "$a" "$LIST" > "$LIST.moi" || true; mv "$LIST.moi" "$LIST"; fi
++        grep -vxF -- "$a" "$DONE" > "$DONE.moi" || true; mv "$DONE.moi" "$DONE"
++    done
++    if [ -n "$rebuild" ]; then
++        step 60 "Dựng lại máy chủ không có ${gone[*]}"
++        write_dockerfile "$LIST"; build_image
++        DC run --rm -T --no-deps backend bash -ec 'ls -1 apps > sites/apps.txt'
++        DC up -d
++        step 85 "Xoá bộ nhớ đệm"
++        for a in "${gone[@]}"; do drop_cache "$(field "$a" 2)"; drop_src "$a"; done
++    fi
++    DC up -d
++}
++
++if [ "$CMD" = remove ]; then
++    if [ "${3:-}" != --yes ]; then
++        trap - ERR; read -rp "Gỡ $APP và xoá dữ liệu của nó (có sao lưu trước vào $SRC/_sao-luu)? Gõ 'go' để đồng ý: " ok </dev/tty
++        [ "$ok" = go ] || { echo "Không gỡ gì."; exit 1; }
++        trap 'fail "bước \"$(cut -d"|" -f2 "$PROG" 2>/dev/null)\" không chạy được (dòng $LINENO)"' ERR
++    fi
++    step 2 "Chuẩn bị gỡ $APP"
++    docker info >/dev/null 2>&1 || fail "Docker chưa chạy"
++    if [ "$APP" = all ] || [ ! -s "$DONE" ]; then remove_all
++    elif ! has "$DONE" "$APP"; then fail "$APP chưa được cài"
++    elif [ "$APP" = framework ] && grep -qvx framework "$DONE"; then fail "các app khác đang chạy trên Frappe Framework. Gỡ chúng trước"
++    elif [ "$APP" = framework ]; then remove_all
++    else remove_one; fi
++    step 100 "Đã gỡ $APP"
++    exit 0
++fi
++
++step 2 "Kiểm tra máy"
++if ! docker compose version >/dev/null 2>&1 || ! docker buildx version >/dev/null 2>&1 || ! getent group docker | grep -qw "$USER"; then
++    step 3 "Cài Docker (cần mật khẩu máy tính)"
++    sudo pacman -S --needed --noconfirm docker docker-compose docker-buildx
++    sudo systemctl enable --now docker.socket
++    getent group docker | grep -qw "$USER" || sudo usermod -aG docker "$USER"
++    docker info >/dev/null 2>&1 || fail "đã cài Docker. Bấm Cài đặt lại một lần nữa để tiếp tục"
++fi
++docker info >/dev/null 2>&1 || fail "Docker chưa chạy"
++free=$(df -BG --output=avail "$(docker info -f '{{.DockerRootDir}}')" 2>/dev/null | tail -1 | tr -dc 0-9)
++[ "${free:-99}" -ge 12 ] || fail "cần khoảng 12 GB trống, máy còn $free GB"
++if ! DC ps -q frontend 2>/dev/null | grep -q . && ss -ltnH "sport = :$PORT" | grep -q .; then fail "cổng $PORT đang có chương trình khác dùng"; fi
++
++[ -f "$ENVF" ] || (umask 077; printf 'ADMIN_PASSWORD=%s\nDB_PASSWORD=%s\n' "$(openssl rand -hex 8)" "$(openssl rand -hex 16)" > "$ENVF")
++
++# thứ tự cài: app cần kèm đứng trước
++NEED=(); plan "$APP"
++cp "$LIST" "$LIST.moi" 2>/dev/null || : > "$LIST.moi"
++for a in "${NEED[@]}"; do [ "$(field "$a" 4)" = - ] || has "$LIST.moi" "$a" || echo "$a" >> "$LIST.moi"; done
++
++# clone mã nguồn; đã có thì giữ nguyên, không ghi đè phần đã sửa
++mkdir -p "$SRC"
++for a in $(cat "$LIST.moi"); do
++    [ -d "$SRC/$a/.git" ] && continue
++    step 5 "Clone $a từ GitHub về $SRC/$a"
++    rm -rf "$SRC/.$a.tai"
++    git clone --depth 1 --branch "$(field "$a" 3)" "$(field "$a" 4)" "$SRC/.$a.tai"
++    mv "$SRC/.$a.tai" "$SRC/$a"
++done
++
++if [ "$CMD" = ai ]; then
++    AI=$(command -v claude || echo "$HOME/.local/bin/claude")
++    flock -u 9; exec 9>&-
++    trap - ERR
++    [ -x "$AI" ] || { echo "Chưa có Claude Code, chạy bộ cài thẳng."; exec "$0" add "$APP"; }
++    step 8 "AI đang deploy $APP"
++    exec >/dev/tty 2>&1
++    if [ -d "$SRC/$APP" ]; then cd "$SRC/$APP"; else cd "$DIR"; fi
++    exec "$AI" --allowedTools "Bash(penta-frappe add:*)" "Bash(penta-frappe status)" "Bash(penta-frappe start)" -- "Deploy app Frappe '$APP' lên máy này giúp tôi. Trả lời bằng tiếng Việt, ngắn gọn.
++Mã nguồn đã clone sẵn ở $SRC (mỗi app một thư mục). Các app dùng chung một máy chủ Frappe chạy bằng Docker.
++1. Chạy nền lệnh: penta-frappe add $APP. Lệnh này dựng và khởi động, mất vài phút đến hơn mười phút. Tiến độ: $PROG. Nhật ký: $LOG. Chờ lệnh báo xong, không kiểm tra liên tục.
++2. Nếu lỗi: đọc nhật ký, tìm nguyên nhân, nói cho tôi biết rồi sửa và chạy lại. Nếu sửa mã trong $SRC/<app> thì phải git commit tại chỗ, vì bộ cài chỉ lấy phần đã commit. Không push.
++3. Không đụng vào container, volume hay image nào khác ngoài project Docker '$NAME'. Không xoá dữ liệu, không chạy penta-frappe remove.
++4. Xong thì kiểm tra $URL trả lời được, rồi cho tôi địa chỉ mở app và bảo tôi chạy: penta-frappe password để xem tài khoản. Không in mật khẩu ra."
++fi
++
++write_dockerfile "$LIST.moi"
++
++cat > "$DIR/compose.yaml" <<YAML
++# Tạo tự động bởi penta-frappe. Chỉ mở cho máy này (127.0.0.1). Không tự chạy khi bật máy, để nhẹ máy.
++x-app: &app
++  image: $NAME:latest
++  pull_policy: never
++  restart: "on-failure:5"
++  volumes: [ "sites:/home/frappe/frappe-bench/sites", "logs:/home/frappe/frappe-bench/logs" ]
++  depends_on: { db: { condition: service_healthy }, redis-cache: { condition: service_started }, redis-queue: { condition: service_started } }
++services:
++  backend: { <<: *app }
++  websocket: { <<: *app, command: [ node, /home/frappe/frappe-bench/apps/frappe/socketio.js ] }
++  queue-short: { <<: *app, command: bench worker --queue short,default }
++  queue-long: { <<: *app, command: "bench worker --queue long,default,short" }
++  scheduler: { <<: *app, command: bench schedule }
++  frontend:
++    <<: *app
++    command: nginx-entrypoint.sh
++    stop_signal: SIGQUIT
++    environment: { BACKEND: "backend:8000", SOCKETIO: "websocket:9000", FRAPPE_SITE_NAME_HEADER: $SITE, CLIENT_MAX_BODY_SIZE: 50m }
++    ports: [ "127.0.0.1:$PORT:8080" ]
++    depends_on: [ backend, websocket ]
++  db:
++    image: mariadb:11.8
++    restart: "on-failure:5"
++    command: [ --character-set-server=utf8mb4, --collation-server=utf8mb4_unicode_ci, --skip-character-set-client-handshake, --innodb-snapshot-isolation=OFF ]
++    environment: { MARIADB_ROOT_PASSWORD: "\${DB_PASSWORD}", MARIADB_AUTO_UPGRADE: 1 }
++    healthcheck: { test: [ CMD, healthcheck.sh, --connect, --innodb_initialized ], start_period: 300s, interval: 5s, timeout: 5s, retries: 60 }
++    volumes: [ "db:/var/lib/mysql" ]
++  redis-cache: { image: "redis:8.6-alpine", restart: "on-failure:5" }
++  redis-queue: { image: "redis:8.6-alpine", restart: "on-failure:5", volumes: [ "queue:/data" ] }
++volumes: { sites: {}, logs: {}, db: {}, queue: {} }
++YAML
++
++step 8 "Tải Frappe (lần đầu khoảng 1,6 GB)"
++docker image inspect "$BASE" >/dev/null 2>&1 || docker pull "$BASE"
++step 30 "Dựng $APP (vài phút)"
++build_image
++mv "$LIST.moi" "$LIST"
++
++step 65 "Khởi động cơ sở dữ liệu"
++DC up -d --wait db redis-cache redis-queue
++step 72 "Cấu hình máy chủ"
++DC run --rm -T --no-deps backend bash -ec '
++    ls -1 apps > sites/apps.txt
++    bench set-config -g db_host db; bench set-config -gp db_port 3306
++    bench set-config -g redis_cache redis://redis-cache:6379
++    bench set-config -g redis_queue redis://redis-queue:6379; bench set-config -g redis_socketio redis://redis-queue:6379
++    bench set-config -gp socketio_port 9000
++    bench set-config -g webserver_host backend; bench set-config -gp webserver_port 8000'
++if ! DC run --rm -T --no-deps backend test -f "sites/$SITE/penta-ok"; then
++    step 75 "Tạo cơ sở dữ liệu (vài phút)"
++    . "$ENVF"
++    DC run --rm -T --no-deps -e A="$ADMIN_PASSWORD" -e D="$DB_PASSWORD" backend bash -ec "
++        bench new-site --force --mariadb-user-host-login-scope='%' --admin-password=\"\$A\" --db-root-username=root --db-root-password=\"\$D\" --set-default $SITE
++        touch sites/$SITE/penta-ok"
++fi
++step 85 "Khởi động máy chủ"
++DC up -d
++for _ in $(seq 60); do up_http && break; sleep 3; done
++up_http || fail "máy chủ không trả lời ở $URL"
++have=$(bench list-apps | awk '{print $1}')
++for a in "${NEED[@]}"; do
++    d=$(field "$a" 2)
++    if ! grep -qx "$d" <<<"$have"; then step 90 "Cài $a vào máy chủ"; bench install-app "$d"; fi
++done
++step 96 "Cập nhật dữ liệu"
++bench migrate
++DC restart backend websocket queue-short queue-long scheduler
++for _ in $(seq 60); do up_http && break; sleep 2; done
++up_http || fail "máy chủ không trả lời sau khi cài"
++for a in framework "${NEED[@]}"; do has "$DONE" "$a" || echo "$a" >> "$DONE"; done
++docker image prune -f --filter "label=com.docker.compose.project=$NAME" >/dev/null 2>&1 || true
++step 100 "Xong"
++echo; "$0" password
 diff --git a/src/catalog.rs b/src/catalog.rs
 index f43c522..62d3937 100644
 --- a/src/catalog.rs
@@ -53606,10 +53959,10 @@ index f43c522..62d3937 100644
          let c = Kind::Frappe.catalog();
 diff --git a/src/install.rs b/src/install.rs
 new file mode 100644
-index 0000000..d95b09c
+index 0000000..9aa2cd4
 --- /dev/null
 +++ b/src/install.rs
-@@ -0,0 +1,257 @@
+@@ -0,0 +1,268 @@
 +//! Cài app có bản dựng sẵn: tải từ GitHub Releases, đối chiếu SHA-256 rồi đặt vào ~/.local/opt/<id>.
 +use crate::catalog::Prebuilt;
 +use anyhow::{bail, ensure, Context, Result};
@@ -53676,6 +54029,17 @@ index 0000000..d95b09c
 +fn asset_url(repo: &str, tag: &str, name: &str) -> String {
 +    let version = tag.rsplit_once('v').map_or(tag, |(_, v)| v);
 +    format!("{repo}/releases/download/{tag}/{}", name.replace("{v}", version))
++}
++
++/// Kết nối chỉ để xem bản mới nhất: không đi theo chuyển hướng nên không tải cả trang về.
++pub fn checker() -> ureq::Agent {
++    ureq::AgentBuilder::new().https_only(true).redirects(0).timeout(Duration::from_secs(15)).user_agent("penta-store").build()
++}
++
++/// Tag mới nhất của `repo`, đọc từ địa chỉ GitHub chuyển hướng tới. None: chưa phát hành bản nào hoặc không hỏi được.
++pub fn peek_tag(agent: &ureq::Agent, repo: &str) -> Option<String> {
++    let res = agent.head(&format!("{repo}/releases/latest")).call().ok()?;
++    tag_from_url(res.header("Location")?)
 +}
 +
 +/// `releases/latest` chuyển hướng tới `releases/tag/<tag>`; cách này không tốn lượt gọi API.
@@ -53868,16 +54232,17 @@ index 0000000..d95b09c
 +    }
 +}
 diff --git a/src/main.rs b/src/main.rs
-index 83db62b..e33fb84 100644
+index d0b7f4e..ce98e2b 100644
 --- a/src/main.rs
 +++ b/src/main.rs
-@@ -1,16 +1,19 @@
+@@ -1,16 +1,20 @@
 -//! Hai kho ứng dụng của PentaOS trong một file chạy:
 +//! Ba kho ứng dụng của PentaOS trong một file chạy:
  //!   penta-store             Penta Store: app của hệ sinh thái Penta
  //!   penta-store --frappe    Frappe Store: app trên nền Frappe
+-//!   penta-store update      cho penta-update gọi theo lịch (không mở giao diện)
 +//!   penta-store --craft     Craft Store: link tải app của storytold
- //!   penta-store update      cho penta-update gọi theo lịch (không mở giao diện)
++//!   penta-store update      in các app có bản mới trên GitHub (penta-update gọi theo lịch với --auto: mỗi bản chỉ báo một lần)
 +//!   penta-store --installed in JSON các app của các kho đang có trên máy (PentaKuru đọc)
  //!
  //! Biến môi trường: PENTA_THEME=light dùng nền sáng, PENTA_STORE_OFFLINE=1 không gọi GitHub.
@@ -53887,22 +54252,90 @@ index 83db62b..e33fb84 100644
  mod github;
 +mod install;
  mod system;
++mod versions;
  
 -use catalog::{Action, App, Catalog, Category, Kind};
 +use catalog::{Action, App, Catalog, Category, Kind, Prebuilt};
  use github::Repo;
  use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
  use std::cell::RefCell;
-@@ -34,6 +37,8 @@ enum Msg {
+@@ -25,7 +29,10 @@ include!(concat!(env!("OUT_DIR"), "/assets.rs"));
+ 
+ /// Tin từ các luồng nền gửi về giao diện.
+ enum Msg {
+-    Status(HashMap<String, Status>),
++    /// Trạng thái và phiên bản đang có của từng app
++    Status(HashMap<String, Status>, versions::Map),
++    /// Bản mới nhất trên GitHub của từng app
++    Latest(versions::Map),
+     Repos(Vec<Repo>),
+     Job(String),
+     Toast(String),
+@@ -34,6 +41,9 @@ enum Msg {
  /// Việc chờ người dùng bấm đồng ý.
  #[derive(Clone)]
  enum Job {
-+    Install { id: String, name: String, repo: String, pre: Prebuilt },
-+    Link { name: String, repo: String, file: String },
++    /// `from`: phiên bản đang có và bản mới, khi đây là cập nhật
++    Install { id: String, name: String, repo: String, pre: Prebuilt, from: Option<(String, String)> },
++    Link { name: String, repo: String, file: String, update: bool },
      Add { name: String, parts: Vec<String> },
      Start,
      FrappeAdd { name: String, app: String, requires: String },
-@@ -83,6 +88,7 @@ impl Store {
+@@ -45,6 +55,9 @@ struct Store {
+     kind: Kind,
+     catalog: Catalog,
+     status: HashMap<String, Status>,
++    /// Phiên bản đang có trên máy và bản mới nhất trên GitHub
++    have: versions::Map,
++    latest: versions::Map,
+     repos: HashMap<String, Repo>,
+     images: HashMap<String, Image>,
+     nav: String,
+@@ -78,17 +91,56 @@ impl Store {
+         self.status.get(&app.id).copied().unwrap_or(Status::Unknown)
+     }
+ 
++    /// Bản mới của app đang có trên máy; None là chưa cài hoặc đã mới nhất.
++    fn update(&self, app: &App) -> Option<&str> {
++        let (have, new) = (self.have.get(&app.id)?, self.latest.get(&app.id)?);
++        versions::newer(new, have).then_some(new.as_str())
++    }
++
++    /// Bản mới cài được ngay (không bị khoá phiên bản).
++    fn can_update(&self, app: &App) -> bool {
++        self.update(app).is_some() && !versions::pinned(&system::home(), app)
++    }
++
++    fn updates(&self) -> Vec<App> {
++        let on = |a: &&App| self.can_update(a) || self.status(a) == Status::Update;
++        self.catalog.apps.iter().filter(on).cloned().collect()
++    }
++
++    /// Dòng "Phiên bản" ở trang chi tiết.
++    fn version(&self, app: &App) -> String {
++        match (self.have.get(&app.id), self.latest.get(&app.id)) {
++            (Some(h), Some(_)) if self.update(app).is_none() => format!("{h}, mới nhất"),
++            (Some(h), Some(n)) => format!("Đang có {h}, bản mới nhất {n}"),
++            (Some(h), None) => h.clone(),
++            (None, Some(n)) => format!("Mới nhất {n}"),
++            (None, None) => String::new(),
++        }
++    }
++
+     /// Chữ trên nút chính, có phải nút nổi bật không, và ghi chú trạng thái.
+-    fn button(&self, app: &App) -> (&'static str, bool, &'static str) {
++    fn button(&self, app: &App) -> (&'static str, bool, String) {
++        if let Some(new) = self.update(app) {
++            return if self.can_update(app) { ("Cập nhật", true, format!("Có bản {new}")) } else { ("Mở", false, format!("Có bản {new}, máy đang khoá bản")) };
++        }
++        if let (Action::Desktop { download: Some(_), .. }, Some(have)) = (&app.action, self.have.get(&app.id)) {
++            return ("Tải về", false, format!("Đã tải {have}"));
++        }
++        let (text, main, note) = self.plain_button(app);
++        (text, main, note.to_string())
++    }
++
++    fn plain_button(&self, app: &App) -> (&'static str, bool, &'static str) {
          match (&app.action, self.status(app)) {
              (Action::Desktop { .. }, Status::Ready) => ("Mở", false, "Đã cài"),
              (Action::Desktop { .. }, _) if app.repo.is_empty() => ("Cách cài", false, "Chưa có trên máy"),
@@ -53910,7 +54343,14 @@ index 83db62b..e33fb84 100644
              (Action::Desktop { .. }, _) => ("Tải về", true, ""),
              (Action::Suite { .. } | Action::Frappe { .. }, Status::Ready) => ("Mở", false, "Đang chạy"),
              (Action::Suite { .. } | Action::Frappe { .. }, Status::Stopped) => ("Khởi động", false, "Đã cài, đang dừng"),
-@@ -104,6 +110,7 @@ impl Store {
+             (Action::Suite { .. }, Status::Update) => ("Cập nhật", true, "Có bản mới"),
+             (Action::Suite { .. }, _) if system::penta_suite().is_some() => ("Cài đặt", true, ""),
+-            (Action::Frappe { .. }, _) if system::penta_frappe().is_some() => ("Cài đặt", true, ""),
++            (Action::Frappe { .. }, _) => ("Cài đặt", true, ""),
+             _ => ("Xem trên GitHub", false, ""),
+         }
+     }
+@@ -104,6 +156,7 @@ impl Store {
              developer: match (app.developer.as_str(), self.kind) {
                  ("", Kind::Penta) => "PenTaEcosystem".into(),
                  ("", Kind::Frappe) => "Frappe Technologies".into(),
@@ -53918,10 +54358,78 @@ index 83db62b..e33fb84 100644
                  (d, _) => d.into(),
              },
              category: self.catalog.label(&app.category).into(),
-@@ -212,6 +219,13 @@ fn render(ui: &AppWindow, s: &mut Store) {
+@@ -122,7 +175,9 @@ impl Store {
+             action: action.into(),
+             main,
+             removable: matches!(app.action, Action::Frappe { .. }) && matches!(self.status(app), Status::Ready | Status::Stopped),
+-            installed: matches!(self.status(app), Status::Ready | Status::Stopped | Status::Update),
++            installed: self.on_machine(app),
++            openable: self.can_update(app) && self.status(app) == Status::Ready,
++            version: self.version(app).into(),
+             note: if note.is_empty() && app.experimental { "Thử nghiệm".into() } else { note.into() },
+             experimental: app.experimental,
+         }
+@@ -132,9 +187,12 @@ impl Store {
+         ModelRc::new(VecModel::from(apps.iter().map(|a| self.item(a)).collect::<Vec<_>>()))
+     }
+ 
++    fn on_machine(&self, app: &App) -> bool {
++        matches!(self.status(app), Status::Ready | Status::Stopped | Status::Update) || self.have.contains_key(&app.id)
++    }
++
+     fn installed(&self) -> Vec<App> {
+-        let on = |a: &&App| matches!(self.status(a), Status::Ready | Status::Stopped | Status::Update);
+-        self.catalog.apps.iter().filter(on).cloned().collect()
++        self.catalog.apps.iter().filter(|a| self.on_machine(a)).cloned().collect()
+     }
+ 
+     fn in_category(&self, key: &str) -> Vec<App> {
+@@ -176,6 +234,9 @@ fn render(ui: &AppWindow, s: &mut Store) {
+     let mut navs = vec![nav("home", "Khám phá", s.catalog.apps.len())];
+     navs.extend(s.catalog.categories.iter().map(|c| nav(&c.key, &c.label, s.in_category(&c.key).len())));
+     navs.push(nav("installed", "Đã cài", s.installed().len()));
++    if s.kind != Kind::Frappe {
++        navs.push(nav("updates", "Cập nhật", s.updates().len()));
++    }
+     ui.set_nav(ModelRc::new(VecModel::from(navs)));
+     ui.set_nav_key(s.nav.as_str().into());
+ 
+@@ -187,6 +248,8 @@ fn render(ui: &AppWindow, s: &mut Store) {
+         s.catalog.categories.clone().into_iter().map(|c| (c.label, c.key.clone(), s.in_category(&c.key))).collect()
+     } else if s.nav == "installed" {
+         vec![("Đã cài".into(), String::new(), s.installed())]
++    } else if s.nav == "updates" {
++        vec![("Có bản mới".into(), String::new(), s.updates())]
+     } else {
+         vec![(s.catalog.label(&s.nav).to_string(), s.nav.clone(), s.in_category(&s.nav))]
+     };
+@@ -197,7 +260,14 @@ fn render(ui: &AppWindow, s: &mut Store) {
+         .collect();
+     ui.set_sections(ModelRc::new(VecModel::from(sections)));
+     ui.set_empty_text(
+-        if query.is_empty() { "Chưa có app nào ở đây.".to_string() } else { format!("Không tìm thấy app nào khớp “{query}”.") }.into(),
++        match (query.as_str(), s.nav.as_str()) {
++            ("", "updates") if s.latest.is_empty() => "Chưa hỏi được GitHub nên chưa biết app nào có bản mới. Kiểm tra mạng rồi mở lại.".to_string(),
++            ("", "updates") if s.kind == Kind::Craft => "App đã tải về đều là bản mới nhất.".to_string(),
++            ("", "updates") => "App đã cài đều là bản mới nhất. PentaAI, PentaFlow và PentaStudio cập nhật cùng PentaOS.".to_string(),
++            ("", _) => "Chưa có app nào ở đây.".to_string(),
++            _ => format!("Không tìm thấy app nào khớp “{query}”."),
++        }
++        .into(),
+     );
+     let featured: Vec<App> = s.catalog.featured.iter().filter_map(|id| s.catalog.get(id)).cloned().collect();
+     let featured = s.items(&featured);
+@@ -212,6 +282,20 @@ fn render(ui: &AppWindow, s: &mut Store) {
      }
      ui.set_dlg_open(s.pending.is_some());
      match &s.pending {
++        Some(Job::Install { name, from: Some((have, new)), .. }) => {
++            ui.set_dlg_title(format!("Cập nhật {name}?").into());
++            ui.set_dlg_body(
++                format!("Từ bản {have} lên bản {new}. Store tải từ GitHub và kiểm tra mã SHA-256 trước khi thay. Ghi chú và dữ liệu đã có được giữ nguyên.").into(),
++            );
++            ui.set_dlg_ok("Cập nhật".into());
++        }
 +        Some(Job::Install { id, name, .. }) => {
 +            ui.set_dlg_title(format!("Cài {name}?").into());
 +            ui.set_dlg_body(
@@ -53932,7 +54440,7 @@ index 83db62b..e33fb84 100644
          Some(Job::Add { name, parts }) => {
              ui.set_dlg_title(format!("Cài {name}?").into());
              ui.set_dlg_body(
-@@ -248,13 +262,13 @@ fn render(ui: &AppWindow, s: &mut Store) {
+@@ -248,13 +332,13 @@ fn render(ui: &AppWindow, s: &mut Store) {
              );
              ui.set_dlg_ok("Gỡ cài đặt".into());
          }
@@ -53948,12 +54456,14 @@ index 83db62b..e33fb84 100644
  }
  
  fn report(ui: &AppWindow, s: &mut Store, r: anyhow::Result<()>, ok: &str) {
-@@ -269,12 +283,28 @@ fn act(ui: &AppWindow, s: &mut Store, id: &str) {
+@@ -268,13 +352,31 @@ fn report(ui: &AppWindow, s: &mut Store, r: anyhow::Result<()>, ok: &str) {
+ fn act(ui: &AppWindow, s: &mut Store, id: &str) {
      let Some(app) = s.catalog.get(id).cloned() else { return };
      let status = s.status(&app);
++    let update = s.can_update(&app);
      match &app.action {
 -        Action::Desktop { id } if status == Status::Ready => {
-+        Action::Desktop { id, .. } if status == Status::Ready => {
++        Action::Desktop { id, .. } if status == Status::Ready && !update => {
              report(ui, s, system::launch_desktop(id), &format!("Đang mở {}…", app.name))
          }
          Action::Desktop { .. } if app.repo.is_empty() => {
@@ -53964,7 +54474,8 @@ index 83db62b..e33fb84 100644
 +                toast(ui, s, "Đang có một việc chạy. Chờ xong rồi thử lại.");
 +                return;
 +            }
-+            s.pending = Some(Job::Install { id: id.clone(), name: app.name.clone(), repo: app.repo.clone(), pre: pre.clone() });
++            let from = if update { s.have.get(&app.id).cloned().zip(s.latest.get(&app.id).cloned()) } else { None };
++            s.pending = Some(Job::Install { id: id.clone(), name: app.name.clone(), repo: app.repo.clone(), pre: pre.clone(), from });
 +            render(ui, s);
 +        }
 +        Action::Desktop { download: Some(file), .. } => {
@@ -53973,36 +54484,98 @@ index 83db62b..e33fb84 100644
 +                return;
 +            }
 +            s.job_running = true;
-+            run_job(s.tx.clone(), Job::Link { name: app.name.clone(), repo: app.repo.clone(), file: file.clone() });
++            run_job(s.tx.clone(), Job::Link { name: app.name.clone(), repo: app.repo.clone(), file: file.clone(), update });
 +        }
          Action::Desktop { .. } => {
              report(ui, s, system::open_url(&format!("{}/releases", app.repo)), "Đang mở trang tải về…")
          }
-@@ -329,6 +359,20 @@ fn uninstall(ui: &AppWindow, s: &mut Store, id: &str) {
+@@ -298,7 +400,7 @@ fn act(ui: &AppWindow, s: &mut Store, id: &str) {
+             });
+             render(ui, s);
+         }
+-        Action::Frappe { app: key, .. } if system::penta_frappe().is_some() => {
++        Action::Frappe { app: key, .. } => {
+             if s.job_running {
+                 toast(ui, s, "Đang có một việc chạy. Chờ xong rồi thử lại.");
+                 return;
+@@ -314,6 +416,13 @@ fn act(ui: &AppWindow, s: &mut Store, id: &str) {
+     }
+ }
+ 
++/// Bấm "Mở" ở trang chi tiết khi nút chính đang là "Cập nhật".
++fn launch(ui: &AppWindow, s: &mut Store, id: &str) {
++    let Some(app) = s.catalog.get(id).cloned() else { return };
++    let Action::Desktop { id, .. } = &app.action else { return };
++    report(ui, s, system::launch_desktop(id), &format!("Đang mở {}…", app.name));
++}
++
+ /// Bấm "Gỡ cài đặt": hỏi lại trước khi chạy.
+ fn uninstall(ui: &AppWindow, s: &mut Store, id: &str) {
+     let Some(app) = s.catalog.get(id).cloned() else { return };
+@@ -329,6 +438,25 @@ fn uninstall(ui: &AppWindow, s: &mut Store, id: &str) {
  fn run_job(tx: Sender<Msg>, job: Job) {
      std::thread::spawn(move || {
          let (start, result, done) = match &job {
-+            Job::Install { id, name, repo, pre } => {
-+                let label = format!("Đang cài {name}");
++            Job::Install { id, name, repo, pre, from } => {
++                let label = format!("Đang {} {name}", if from.is_some() { "cập nhật" } else { "cài" });
 +                let _ = tx.send(Msg::Job(format!("{label}…")));
 +                let r = install::install(&system::home(), id, name, repo, pre, |p| {
 +                    let _ = tx.send(Msg::Job(format!("{label}: {p}")));
 +                });
-+                let done = r.as_ref().map(|tag| format!("{name} {tag} đã cài xong.")).unwrap_or_default();
++                let done = r.as_ref().map(|tag| match from {
++                    Some(_) => format!("{name} đã lên {tag}. Đang mở thì đóng rồi mở lại để dùng bản mới."),
++                    None => format!("{name} {tag} đã cài xong."),
++                });
++                let done = done.unwrap_or_default();
 +                (label, r.map(|_| ()), done)
 +            }
-+            Job::Link { name, repo, file } => {
++            Job::Link { name, repo, file, update } => {
 +                let _ = tx.send(Msg::Job(format!("Đang lấy link tải {name}…")));
 +                let r = install::download_link(repo, file).and_then(|url| system::open_url(&url));
-+                (format!("Tải {name}"), r, format!("Trình duyệt đang tải {name}. Xong thì vào thư mục Tải về, bấm đúp file đó để mở."))
++                let old = if *update { " File bản cũ xoá được." } else { "" };
++                (format!("Tải {name}"), r, format!("Trình duyệt đang tải {name}. Xong thì vào thư mục Tải về, bấm đúp file đó để mở.{old}"))
 +            }
              Job::Add { name, parts } => {
                  let label = format!("Đang cài {name}");
                  let _ = tx.send(Msg::Job(format!("{label}…")));
-@@ -401,6 +445,33 @@ fn start_background(kind: Kind, catalog: &Catalog, tx: &Sender<Msg>) {
+@@ -376,16 +504,25 @@ fn start_background(kind: Kind, catalog: &Catalog, tx: &Sender<Msg>) {
+     let (apps, t) = (catalog.apps.clone(), tx.clone());
+     std::thread::spawn(move || loop {
+         let map = apps.iter().map(|a| (a.id.clone(), system::status(a))).collect();
+-        if t.send(Msg::Status(map)).is_err() {
++        if t.send(Msg::Status(map, have(&apps))).is_err() {
+             return;
+         }
+         std::thread::sleep(Duration::from_secs(4));
+     });
++    let offline = std::env::var_os("PENTA_STORE_OFFLINE").is_some();
++    let (apps, t) = (catalog.apps.clone(), tx.clone());
++    std::thread::spawn(move || loop {
++        let (known, fresh) = versions::cached(kind);
++        let latest = if fresh || offline { known } else { versions::refresh(kind, &apps) };
++        if t.send(Msg::Latest(latest)).is_err() {
++            return;
++        }
++        std::thread::sleep(Duration::from_secs(10 * 60));
++    });
+     let (catalog, t) = (catalog.clone(), tx.clone());
+     std::thread::spawn(move || {
+         let cache = github::cached(kind);
+         let fresh = cache.as_ref().is_some_and(|(_, f)| *f);
+-        let offline = std::env::var_os("PENTA_STORE_OFFLINE").is_some();
+         if !fresh && !offline {
+             match github::fetch(kind, &catalog) {
+                 Ok(r) => {
+@@ -401,14 +538,52 @@ fn start_background(kind: Kind, catalog: &Catalog, tx: &Sender<Msg>) {
      });
  }
  
++/// Phiên bản đang có trên máy của từng app.
++fn have(apps: &[App]) -> versions::Map {
++    let home = system::home();
++    apps.iter().filter_map(|a| Some((a.id.clone(), versions::local(&home, a)?))).collect()
++}
++
 +/// App của mọi kho đang có trên máy, kèm cách mở và đường dẫn icon.
 +fn installed() -> serde_json::Value {
 +    let mut out = Vec::new();
@@ -54033,21 +54606,23 @@ index 83db62b..e33fb84 100644
  fn main() -> anyhow::Result<()> {
      let args: Vec<String> = std::env::args().skip(1).collect();
      if args.first().is_some_and(|a| a == "update") {
-@@ -408,7 +479,12 @@ fn main() -> anyhow::Result<()> {
-         println!("NONE");
+-        // App trong Store tự cập nhật qua bản phát hành riêng hoặc penta-suite; không có gì để làm ngầm.
+-        println!("NONE");
++        let lines = versions::report(args.iter().any(|a| a == "--auto"));
++        println!("{}", if lines.is_empty() { "NONE".to_string() } else { lines.join("\n") });
++        return Ok(());
++    }
++    if args.first().is_some_and(|a| a == "--installed") {
++        println!("{}", installed());
          return Ok(());
      }
 -    let kind = if args.iter().any(|a| a == "--frappe") { Kind::Frappe } else { Kind::Penta };
-+    if args.first().is_some_and(|a| a == "--installed") {
-+        println!("{}", installed());
-+        return Ok(());
-+    }
 +    let has = |flag: &str| args.iter().any(|a| a == flag);
 +    let kind = if has("--frappe") { Kind::Frappe } else if has("--craft") { Kind::Craft } else { Kind::Penta };
      let catalog = kind.catalog();
      let dark = !std::env::var("PENTA_THEME").is_ok_and(|v| v.eq_ignore_ascii_case("light"));
  
-@@ -416,13 +492,18 @@ fn main() -> anyhow::Result<()> {
+@@ -416,22 +591,30 @@ fn main() -> anyhow::Result<()> {
      slint::set_xdg_app_id(kind.app_id())?;
      ui.global::<T>().set_dark(dark);
      ui.invoke_set_dark(dark);
@@ -54069,7 +54644,27 @@ index 83db62b..e33fb84 100644
      ui.set_store_icon(decode(&format!("icons/{}.png", kind.app_id()), 256).unwrap_or_default());
  
      let (tx, rx) = channel();
-@@ -486,11 +567,10 @@ fn main() -> anyhow::Result<()> {
+     let status = catalog.apps.iter().map(|a| (a.id.clone(), system::status(a))).collect();
++    let (have, latest) = (have(&catalog.apps), versions::cached(kind).0);
+     start_background(kind, &catalog, &tx);
+     let store = Rc::new(RefCell::new(Store {
+         kind,
+         catalog,
+         status,
++        have,
++        latest,
+         repos: HashMap::new(),
+         images: HashMap::new(),
+         nav: "home".into(),
+@@ -479,6 +662,7 @@ fn main() -> anyhow::Result<()> {
+     }));
+     ui.on_act(with(act));
+     ui.on_uninstall(with(uninstall));
++    ui.on_launch(with(launch));
+     ui.on_link(with(|ui, s, url| report(ui, s, system::open_url(url), "Đang mở trình duyệt…")));
+     let back = with(|ui, s, _| {
+         s.detail = None;
+@@ -486,11 +670,10 @@ fn main() -> anyhow::Result<()> {
          ui.invoke_scroll_top();
      });
      ui.on_back(move || back("".into()));
@@ -54084,11 +54679,38 @@ index 83db62b..e33fb84 100644
      let cancel = with(|ui, s, _| {
          s.pending = None;
          render(ui, s);
+@@ -514,9 +697,13 @@ fn main() -> anyhow::Result<()> {
+             let mut dirty = false;
+             while let Ok(m) = rx.try_recv() {
+                 match m {
+-                    Msg::Status(new) => {
+-                        dirty |= new != s.status;
+-                        s.status = new;
++                    Msg::Status(new, have) => {
++                        dirty |= new != s.status || have != s.have;
++                        (s.status, s.have) = (new, have);
++                    }
++                    Msg::Latest(new) => {
++                        dirty |= new != s.latest;
++                        s.latest = new;
+                     }
+                     Msg::Repos(r) => {
+                         s.add_repos(r);
 diff --git a/src/system.rs b/src/system.rs
-index f82cfc9..c6f7d59 100644
+index 64284c5..c6f7d59 100644
 --- a/src/system.rs
 +++ b/src/system.rs
-@@ -21,10 +21,20 @@ pub enum Status {
+@@ -2,7 +2,8 @@
+ use crate::catalog::{Action, App};
+ use anyhow::{bail, Context, Result};
+ use std::net::{SocketAddr, TcpStream};
+-use std::path::PathBuf;
++use std::os::unix::fs::PermissionsExt;
++use std::path::{Path, PathBuf};
+ use std::process::{Command, Stdio};
+ use std::time::Duration;
+ 
+@@ -20,16 +21,44 @@ pub enum Status {
      Unknown,
  }
  
@@ -54110,7 +54732,33 @@ index f82cfc9..c6f7d59 100644
  pub fn penta_suite() -> Option<PathBuf> {
      Some(home().join(".local/bin/penta-suite")).filter(|p| p.exists())
  }
-@@ -100,7 +110,7 @@ fn port_open(url: &str) -> bool {
+ 
+-pub fn penta_frappe() -> Option<PathBuf> {
+-    Some(home().join(".local/bin/penta-frappe")).filter(|p| p.exists())
++/// Bộ cài app Frappe, nhúng sẵn để máy nào có Store cũng cài được.
++const PENTA_FRAPPE: &str = include_str!("../scripts/penta-frappe");
++
++/// Đường dẫn `penta-frappe`; ghi bản nhúng ra nếu máy chưa có hoặc đang là bản khác.
++/// Symlink là bản người dùng tự trỏ tới nên giữ nguyên.
++fn penta_frappe(bin: &Path) -> Result<PathBuf> {
++    let path = bin.join("penta-frappe");
++    let linked = path.is_symlink() && path.exists();
++    if !linked && std::fs::read_to_string(&path).ok().as_deref() != Some(PENTA_FRAPPE) {
++        std::fs::create_dir_all(bin)?;
++        let tmp = bin.join(".penta-frappe.moi");
++        std::fs::write(&tmp, PENTA_FRAPPE)?;
++        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
++        std::fs::rename(&tmp, &path)?;
++    }
++    Ok(path)
++}
++
++fn frappe_bin() -> Result<PathBuf> {
++    penta_frappe(&home().join(".local/bin")).context("không ghi được ~/.local/bin/penta-frappe")
+ }
+ 
+ /// App đã cài vào máy chủ Frappe, mỗi dòng một app.
+@@ -81,7 +110,7 @@ fn port_open(url: &str) -> bool {
  pub fn status(app: &App) -> Status {
      match &app.action {
          Action::Link => Status::Unknown,
@@ -54119,8 +54767,309 @@ index f82cfc9..c6f7d59 100644
          Action::Desktop { .. } => Status::Missing,
          Action::Frappe { app, .. } if !frappe_has(app) => Status::Missing,
          Action::Frappe { url, .. } if port_open(url) => Status::Ready,
+@@ -129,18 +158,18 @@ pub fn suite_add(parts: &[String], progress: impl Fn(String)) -> Result<()> {
+ 
+ /// Clone mã về ~/Frappe/<app> rồi mở AI trong Konsole để deploy. Chặn tới khi đóng cửa sổ.
+ pub fn frappe_add(app: &str, progress: impl Fn(String)) -> Result<()> {
+-    let bin = penta_frappe().context("máy chưa có penta-frappe")?;
++    let bin = frappe_bin()?;
+     run_in_konsole(bin, "Frappe", &format!("ai {app}"), ".cache/penta-frappe/progress", "~/.cache/penta-frappe/install.log", progress)
+ }
+ 
+ /// Gỡ app khỏi máy chủ Frappe, kèm image và bộ nhớ đệm. Store đã hỏi người dùng nên truyền --yes.
+ pub fn frappe_remove(app: &str, progress: impl Fn(String)) -> Result<()> {
+-    let bin = penta_frappe().context("máy chưa có penta-frappe")?;
++    let bin = frappe_bin()?;
+     run_in_konsole(bin, "Frappe", &format!("remove {app} --yes"), ".cache/penta-frappe/progress", "~/.cache/penta-frappe/install.log", progress)
+ }
+ 
+ pub fn frappe_start() -> Result<()> {
+-    konsole(penta_frappe().context("máy chưa có penta-frappe")?, "Frappe", "start", || {})
++    konsole(frappe_bin()?, "Frappe", "start", || {})
+ }
+ 
+ fn run_in_konsole(bin: PathBuf, title: &str, args: &str, file: &str, log: &str, progress: impl Fn(String)) -> Result<()> {
+@@ -216,6 +245,33 @@ mod tests {
+         assert!(has_key("X=1\nGEMINI_API_KEY=abc", "GEMINI_API_KEY"));
+     }
+ 
++    #[test]
++    fn bo_cai_frappe_di_kem_store() {
++        let dir = std::env::temp_dir().join(format!("penta-frappe-test-{}", std::process::id()));
++        let path = penta_frappe(&dir).unwrap();
++        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o755);
++        std::fs::write(&path, "bản cũ").unwrap();
++        penta_frappe(&dir).unwrap();
++        assert_eq!(std::fs::read_to_string(&path).unwrap(), PENTA_FRAPPE);
++
++        // bản người dùng tự trỏ tới thì không ghi đè
++        let own = dir.join("cua-toi");
++        std::fs::write(&own, "của tôi").unwrap();
++        std::fs::remove_file(&path).unwrap();
++        std::os::unix::fs::symlink(&own, &path).unwrap();
++        penta_frappe(&dir).unwrap();
++        assert_eq!(std::fs::read_to_string(&path).unwrap(), "của tôi");
++        std::fs::remove_dir_all(&dir).unwrap();
++    }
++
++    #[test]
++    fn bo_cai_biet_moi_app_frappe() {
++        for a in &crate::catalog::Kind::Frappe.catalog().apps {
++            let Action::Frappe { app, .. } = &a.action else { continue };
++            assert!(PENTA_FRAPPE.lines().any(|l| l.starts_with(&format!("{app}|"))), "{app}: penta-frappe không biết app này");
++        }
++    }
++
+     #[test]
+     fn doc_cong_tu_url() {
+         assert_eq!(port("http://localhost:8080/app/hr"), Some(8080));
+diff --git a/src/versions.rs b/src/versions.rs
+new file mode 100644
+index 0000000..fa5e11d
+--- /dev/null
++++ b/src/versions.rs
+@@ -0,0 +1,239 @@
++//! Phiên bản: bản đang có trên máy, bản mới nhất trên GitHub Releases, và so hai bản đó.
++use crate::catalog::{Action, App, Kind};
++use crate::install;
++use crate::system::home;
++use std::collections::HashMap;
++use std::path::{Path, PathBuf};
++use std::sync::Mutex;
++use std::time::Duration;
++
++/// Mở Store thì hỏi lại GitHub nếu lần trước đã quá lâu.
++const MAX_AGE: Duration = Duration::from_secs(30 * 60);
++
++/// Mã app → phiên bản.
++pub type Map = HashMap<String, String>;
++
++/// "v0.2.5" → "0.2.5", "artcraft-v0.41.1" → "0.41.1"
++pub fn number(tag: &str) -> &str {
++    let b = tag.as_bytes();
++    let start = (0..b.len()).find(|&i| b[i].is_ascii_digit() && (i == 0 || b[i - 1] == b'v'));
++    start.map_or(tag, |i| &tag[i..])
++}
++
++/// `latest` có mới hơn `have` không. Không đọc ra số thì coi như không, để khỏi mời cập nhật nhầm.
++pub fn newer(latest: &str, have: &str) -> bool {
++    let parts = |v: &str| -> Option<Vec<u64>> {
++        let v = number(v);
++        let end = v.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(v.len());
++        let mut n: Vec<u64> = v[..end].trim_end_matches('.').split('.').map(|p| p.parse().ok()).collect::<Option<_>>()?;
++        while n.last() == Some(&0) {
++            n.pop();
++        }
++        Some(n)
++    };
++    matches!((parts(latest), parts(have)), (Some(a), Some(b)) if a > b)
++}
++
++/// App có bản phát hành riêng trên GitHub. Penta Business và app Frappe cập nhật theo bộ, không tính ở đây.
++fn tracked(app: &App) -> bool {
++    !app.repo.is_empty() && matches!(app.action, Action::Desktop { .. } | Action::Link)
++}
++
++/// Phiên bản đang có trên máy; None là chưa có hoặc không biết được.
++pub fn local(home: &Path, app: &App) -> Option<String> {
++    match &app.action {
++        Action::Desktop { id, install: Some(pre), .. } => {
++            let dir = home.join(".local/opt").join(id);
++            let text = std::fs::read_to_string(dir.join("VERSION")).ok()?;
++            let v = text.trim();
++            (dir.join(&pre.bin).exists() && !v.is_empty()).then(|| number(v).to_string())
++        }
++        Action::Desktop { download: Some(name), .. } => {
++            [download_dir(home), home.join("Applications")].iter().filter_map(|d| downloaded(d, name)).reduce(|a, b| if newer(&b, &a) { b } else { a })
++        }
++        _ => None,
++    }
++}
++
++/// Người dùng khoá phiên bản (bản tự dựng): vẫn báo có bản mới nhưng không mời cài đè.
++pub fn pinned(home: &Path, app: &App) -> bool {
++    matches!(&app.action, Action::Desktop { id, install: Some(_), .. } if home.join(".local/opt").join(id).join("PINNED").exists())
++}
++
++/// Bản mới nhất của file `name` (có `{v}`) trong thư mục `dir`.
++fn downloaded(dir: &Path, name: &str) -> Option<String> {
++    let (head, tail) = name.split_once("{v}")?;
++    std::fs::read_dir(dir)
++        .ok()?
++        .flatten()
++        .filter_map(|e| {
++            let file = e.file_name().into_string().ok()?;
++            let v = file.strip_prefix(head)?.strip_suffix(tail)?;
++            v.starts_with(|c: char| c.is_ascii_digit()).then(|| v.to_string())
++        })
++        .reduce(|a, b| if newer(&b, &a) { b } else { a })
++}
++
++/// Thư mục tải về của người dùng, tên có thể là tiếng Việt.
++fn download_dir(home: &Path) -> PathBuf {
++    let conf = std::fs::read_to_string(home.join(".config/user-dirs.dirs")).unwrap_or_default();
++    conf.lines()
++        .find_map(|l| l.trim().strip_prefix("XDG_DOWNLOAD_DIR=\"")?.strip_suffix('"'))
++        .map(|p| p.strip_prefix("$HOME/").map_or_else(|| PathBuf::from(p), |r| home.join(r)))
++        .unwrap_or_else(|| home.join("Downloads"))
++}
++
++/// Hỏi GitHub bản mới nhất của các app, vài app một lúc. App chưa phát hành bản nào hoặc mất mạng thì không có tên trong kết quả.
++pub fn fetch(apps: &[App]) -> Map {
++    let agent = install::checker();
++    let (queue, out) = (Mutex::new(apps.iter().filter(|a| tracked(a)).collect::<Vec<_>>()), Mutex::new(Map::new()));
++    std::thread::scope(|s| {
++        for _ in 0..6 {
++            s.spawn(|| loop {
++                let Some(app) = queue.lock().unwrap().pop() else { return };
++                if let Some(tag) = install::peek_tag(&agent, &app.repo) {
++                    out.lock().unwrap().insert(app.id.clone(), number(&tag).to_string());
++                }
++            });
++        }
++    });
++    out.into_inner().unwrap()
++}
++
++fn cache_dir() -> PathBuf {
++    std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".cache")).join("penta-store")
++}
++
++/// Kết quả lần hỏi trước, kèm cờ còn mới hay không.
++pub fn cached(kind: Kind) -> (Map, bool) {
++    let path = cache_dir().join(format!("{}-ban-moi.json", kind.app_id()));
++    let map = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok());
++    let fresh = path.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a < MAX_AGE);
++    (map.clone().unwrap_or_default(), fresh && map.is_some())
++}
++
++/// Hỏi GitHub rồi nhớ lại. App nào lần này không hỏi được thì giữ kết quả cũ.
++pub fn refresh(kind: Kind, apps: &[App]) -> Map {
++    let new = fetch(apps);
++    let mut all = cached(kind).0;
++    if new.is_empty() {
++        return all;
++    }
++    all.extend(new);
++    save(&format!("{}-ban-moi.json", kind.app_id()), &all);
++    all
++}
++
++fn save(name: &str, map: &Map) {
++    let dir = cache_dir();
++    let _ = std::fs::create_dir_all(&dir);
++    let _ = std::fs::write(dir.join(name), serde_json::to_vec(map).unwrap_or_default());
++}
++
++/// Cho `penta-update`: mỗi app có bản mới một dòng `ASK|<tên> <phiên bản>|<kho>`.
++/// `once`: mỗi phiên bản chỉ báo một lần, để không nhắc lại mỗi 6 giờ.
++pub fn report(once: bool) -> Vec<String> {
++    let home = home();
++    let told_file = "da-bao.json";
++    let mut told: Map = std::fs::read(cache_dir().join(told_file)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
++    let mut out = vec![];
++    for kind in [Kind::Penta, Kind::Craft] {
++        let catalog = kind.catalog();
++        let have: Vec<(App, String)> = catalog.apps.iter().filter(|a| !pinned(&home, a)).filter_map(|a| Some((a.clone(), local(&home, a)?))).collect();
++        if have.is_empty() {
++            continue;
++        }
++        let latest = refresh(kind, &catalog.apps);
++        for (app, have) in have {
++            let Some(new) = latest.get(&app.id).filter(|n| newer(n, &have)) else { continue };
++            if once && told.get(&app.id) == Some(new) {
++                continue;
++            }
++            out.push(format!("ASK|{} {new}|{}", app.name, catalog.name));
++            told.insert(app.id, new.clone());
++        }
++    }
++    if once && !out.is_empty() {
++        save(told_file, &told);
++    }
++    out
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn temp(name: &str) -> PathBuf {
++        let d = std::env::temp_dir().join(format!("penta-versions-{name}-{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&d);
++        std::fs::create_dir_all(&d).unwrap();
++        d
++    }
++
++    #[test]
++    fn so_phien_ban() {
++        assert_eq!(number("v0.2.5"), "0.2.5");
++        assert_eq!(number("artcraft-v0.41.1"), "0.41.1");
++        assert_eq!(number("1.0"), "1.0");
++        assert!(newer("v0.10.0", "0.9.9"));
++        assert!(newer("0.2.5.1", "v0.2.5"));
++        assert!(!newer("v0.2.5", "v0.2.5"));
++        assert!(!newer("1.0", "1.0.0"), "1.0 và 1.0.0 là một");
++        assert!(!newer("v0.2.4", "v0.2.5"), "không mời hạ bản");
++        assert!(!newer("nightly", "0.1"), "tag lạ thì bỏ qua");
++        assert!(!newer("0.3", "không rõ"));
++    }
++
++    #[test]
++    fn app_craft_doc_tu_file_da_tai() {
++        let h = temp("craft");
++        std::fs::create_dir_all(h.join(".config")).unwrap();
++        std::fs::write(h.join(".config/user-dirs.dirs"), "# x\nXDG_DOWNLOAD_DIR=\"$HOME/Bản tải về\"\n").unwrap();
++        let d = h.join("Bản tải về");
++        std::fs::create_dir_all(&d).unwrap();
++        let c = Kind::Craft.catalog();
++        let app = c.get("wordcraft").unwrap();
++        assert_eq!(local(&h, app), None);
++        for f in ["wordcraft-0.9.0-linux-x86_64.AppImage", "wordcraft-0.21.0-linux-x86_64.AppImage", "wordcraft-0.30.0-linux-x86_64.AppImage.part", "gridcraft-0.99.0-linux-x86_64.AppImage"] {
++            std::fs::write(d.join(f), "").unwrap();
++        }
++        assert_eq!(local(&h, app).as_deref(), Some("0.21.0"), "lấy bản cao nhất, bỏ file tải dở");
++        std::fs::remove_dir_all(h).unwrap();
++    }
++
++    #[test]
++    fn pentakuru_doc_tu_file_version() {
++        let h = temp("kuru");
++        let c = Kind::Penta.catalog();
++        let app = c.get("pentakuru").unwrap();
++        let d = h.join(".local/opt/pentakuru");
++        std::fs::create_dir_all(&d).unwrap();
++        std::fs::write(d.join("VERSION"), "v0.2.5\n").unwrap();
++        assert_eq!(local(&h, app), None, "có VERSION mà không có file chạy thì chưa cài");
++        std::fs::write(d.join("pentakuru"), "").unwrap();
++        assert_eq!(local(&h, app).as_deref(), Some("0.2.5"));
++        assert!(!pinned(&h, app));
++        std::fs::write(d.join("PINNED"), "").unwrap();
++        assert!(pinned(&h, app));
++        std::fs::remove_dir_all(h).unwrap();
++    }
++
++    #[test]
++    fn chi_hoi_app_co_ban_phat_hanh_rieng() {
++        assert!(Kind::Frappe.catalog().apps.iter().all(|a| !tracked(a)));
++        assert!(Kind::Craft.catalog().apps.iter().all(tracked));
++        let c = Kind::Penta.catalog();
++        assert!(tracked(c.get("pentakuru").unwrap()) && !tracked(c.get("pentaai").unwrap()) && !tracked(c.get("business").unwrap()));
++    }
++
++    /// Hỏi GitHub thật: cargo test -- --ignored
++    #[test]
++    #[ignore]
++    fn hoi_github_that() {
++        let apps = Kind::Craft.catalog().apps;
++        let got = fetch(&apps);
++        println!("{got:?}");
++        assert_eq!(got.len(), apps.len());
++        assert!(got.values().all(|v| newer(v, "0.0.1")));
++    }
++}
 diff --git a/ui/app.slint b/ui/app.slint
-index ed690d4..018391f 100644
+index ed690d4..c6b3d3d 100644
 --- a/ui/app.slint
 +++ b/ui/app.slint
 @@ -1,4 +1,4 @@
@@ -54129,7 +55078,17 @@ index ed690d4..018391f 100644
  import { LineEdit, ScrollView, Palette } from "std-widgets.slint";
  
  export struct AppItem {
-@@ -233,7 +233,7 @@ component H2 inherits Text {
+@@ -7,7 +7,8 @@ export struct AppItem {
+     license: string, repo: string, site: string, requires: string,
+     stars: string, pushed: string,
+     icon: image, cover: image, has-cover: bool,
+-    action: string, main: bool, installed: bool, note: string, experimental: bool, removable: bool
++    action: string, main: bool, installed: bool, note: string, experimental: bool, removable: bool,
++    openable: bool, version: string
+ }
+ export struct Section { title: string, key: string, apps: [AppItem] }
+ export struct NavItem { key: string, label: string, count: int }
+@@ -233,7 +234,7 @@ component H2 inherits Text {
  export component AppWindow inherits Window {
      in property <string> store-name;
      in property <string> tagline;
@@ -54138,8 +55097,11 @@ index ed690d4..018391f 100644
      in property <image> store-icon;
      in property <[NavItem]> nav;
      in property <string> nav-key;
-@@ -262,13 +262,13 @@ export component AppWindow inherits Window {
+@@ -260,15 +261,16 @@ export component AppWindow inherits Window {
+     callback back;
+     callback act(string);
      callback uninstall(string);
++    callback launch(string);
      callback search(string);
      callback link(string);
 -    callback other;
@@ -54154,7 +55116,7 @@ index ed690d4..018391f 100644
      min-width: 380px; min-height: 520px;
      background: T.bg;
      default-font-size: 14px;
-@@ -313,7 +313,7 @@ export component AppWindow inherits Window {
+@@ -313,7 +315,7 @@ export component AppWindow inherits Window {
                      }
                      for n in root.nav: NavBtn { item: n; active: n.key == root.nav-key && root.query == ""; go(k) => { root.go(k); } }
                      Rectangle { vertical-stretch: 1; }
@@ -54163,7 +55125,7 @@ index ed690d4..018391f 100644
                  }
              }
              VerticalLayout {
-@@ -336,7 +336,6 @@ export component AppWindow inherits Window {
+@@ -336,7 +338,6 @@ export component AppWindow inherits Window {
                                  horizontal-stretch: 1;
                                  edited(t) => { root.search(t); }
                              }
@@ -54171,7 +55133,7 @@ index ed690d4..018391f 100644
                          }
                          if root.narrow: Flickable {
                              height: 34px;
-@@ -345,6 +344,7 @@ export component AppWindow inherits Window {
+@@ -345,6 +346,7 @@ export component AppWindow inherits Window {
                                  spacing: 8px;
                                  alignment: start;
                                  for n in root.nav: Btn { text: n.label; size: 34px; main: n.key == root.nav-key && root.query == ""; clicked => { root.go(n.key); } }
@@ -54179,3 +55141,19 @@ index ed690d4..018391f 100644
                              }
                          }
                      }
+@@ -398,6 +400,7 @@ export component AppWindow inherits Window {
+                                 alignment: start;
+                                 spacing: 10px;
+                                 Btn { text: root.detail.action; main: true; size: 40px; clicked => { root.act(root.detail.id); } }
++                                if root.detail.openable: Btn { text: "Mở"; main: false; size: 40px; clicked => { root.launch(root.detail.id); } }
+                                 if root.detail.removable: Btn { text: "Gỡ cài đặt"; main: false; size: 40px; clicked => { root.uninstall(root.detail.id); } }
+                                 if root.detail.site != "": Btn { text: "Trang chủ"; main: false; size: 40px; clicked => { root.link(root.detail.site); } }
+                                 if root.detail.repo != "" && root.detail.action != "Xem trên GitHub": Btn { text: "GitHub"; main: false; size: 40px; clicked => { root.link(root.detail.repo); } }
+@@ -446,6 +449,7 @@ export component AppWindow inherits Window {
+                             VerticalLayout {
+                                 spacing: 14px;
+                                 H2 { text: "Thông tin"; }
++                                if root.detail.version != "": Info { label: "Phiên bản"; value: root.detail.version; }
+                                 Info { label: "Nhà phát triển"; value: root.detail.developer; }
+                                 Info { label: "Giấy phép"; value: root.detail.license; }
+                                 if root.detail.requires != "": Info { label: "Cần có trước"; value: root.detail.requires; }
