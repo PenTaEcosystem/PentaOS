@@ -1,0 +1,61 @@
+#!/bin/bash
+# PentaOS: dọn mục khởi động + tệp của kernel đã gỡ (không còn /usr/lib/modules/<bản>/vmlinuz).
+# Cần vì hook gỡ kernel của EndeavourOS (kernel-install-hook) bỏ qua bước gỡ.
+#   penta-prune-boot         dọn (pacman gọi sau mỗi lần đổi kernel)
+#   penta-prune-boot --xem   chỉ xem sẽ dọn gì, không xóa
+# Không xóa gì nếu chưa có ít nhất một kernel hiện hành khởi động được.
+# Mã thoát 1: có kernel hiện hành bị hỏng, đừng khởi động lại máy trước khi sửa.
+set -u
+ESP=${PENTA_ESP:-$(bootctl --print-esp-path 2>/dev/null || echo /efi)}
+MODS=${PENTA_MODULES:-/usr/lib/modules}
+TOKEN=${PENTA_TOKEN:-$(cat /etc/machine-id)}
+E="$ESP/loader/entries"
+DRY=0; [ "${1:-}" = "--xem" ] && DRY=1
+[ -n "$TOKEN" ] && [ -d "$E" ] && [ -d "$ESP/$TOKEN" ] || exit 0
+
+field() { awk -v k="$2" '$1==k{print $2}' "$1"; }
+ver() { local v; v=$(field "$1" version | head -1); echo "${v%-fallback}"; }
+
+# In lý do nếu mục khởi động không dùng được: kernel phải giống hệt bản pacman cài, initrd phải đọc được tới cuối.
+broken() {
+    local f=$1 v=$2 k i n=0
+    k=$(field "$f" linux | head -1)
+    cmp -s "$MODS/$v/vmlinuz" "$ESP$k" || { echo "tệp kernel thiếu hoặc hỏng"; return; }
+    for i in $(field "$f" initrd); do
+        n=$((n + 1))
+        lsinitrd "$ESP$i" >/dev/null 2>&1 || { echo "$(basename "$i") thiếu hoặc hỏng"; return; }
+    done
+    [ "$n" -gt 0 ] || echo "không có initrd"
+}
+
+good=0; bad=0
+for m in "$MODS"/*/vmlinuz; do
+    [ -f "$m" ] || continue
+    v=$(basename "$(dirname "$m")"); why="không có mục khởi động"
+    for f in "$E/$TOKEN"-*.conf; do
+        [ -f "$f" ] && [ "$(field "$f" version | head -1)" = "$v" ] || continue
+        why=$(broken "$f" "$v"); break
+    done
+    if [ -z "$why" ]; then good=$((good + 1)); echo "PentaOS: kernel $v dùng được"
+    else bad=$((bad + 1)); echo "PentaOS: kernel $v CHƯA dùng được ($why)"; fi
+done
+
+if [ "$good" = 0 ]; then
+    echo "PentaOS: chưa có kernel nào dùng được, giữ nguyên mọi thứ."
+else
+    for f in "$E/$TOKEN"-*.conf; do
+        [ -f "$f" ] || continue
+        v=$(ver "$f"); [ -n "$v" ] && [ ! -f "$MODS/$v/vmlinuz" ] || continue
+        echo "PentaOS: bỏ mục khởi động $(basename "$f")"
+        [ "$DRY" = 1 ] || rm -f -- "$f"
+    done
+    for d in "$ESP/$TOKEN"/*/; do
+        v=$(basename "$d"); [ -f "$d/linux" ] || [ -f "$d/initrd" ] || continue
+        [ ! -f "$MODS/$v/vmlinuz" ] || continue
+        echo "PentaOS: xóa tệp kernel cũ $v ($(du -sm "$d" | cut -f1) MB)"
+        [ "$DRY" = 1 ] || rm -rf -- "$d"
+    done
+fi
+[ "$bad" = 0 ] && exit 0
+echo "PentaOS: ĐỪNG KHỞI ĐỘNG LẠI. Chạy: sudo reinstall-kernels, rồi sudo penta-prune-boot"
+exit 1

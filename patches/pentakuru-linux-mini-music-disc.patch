@@ -1,0 +1,28 @@
+diff --git a/src/panels.rs b/src/panels.rs
+index b90dcf8..a3cb028 100644
+--- a/src/panels.rs
++++ b/src/panels.rs
+@@ -256,7 +256,9 @@ impl PentaKuru {
+                 .with_position(pos)
+                 .with_inner_size([w, h])
+                 .with_min_inner_size([MINI_DISC_SIZE, MINI_DISC_SIZE])
+-                .with_resizable(false)
++                // Wayland pins a non-resizable window to its first size, so the card could not
++                // shrink to the disc (or grow back) there.
++                .with_resizable(cfg!(target_os = "linux"))
+                 .with_decorations(false)
+                 .with_transparent(true)
+                 .with_has_shadow(false)
+@@ -453,9 +455,9 @@ impl PentaKuru {
+             .unwrap_or_else(|| "Đĩa nhạc PentaKuru (Bấm để mở)".into());
+         let resp = resp.on_hover_text(tip);
+ 
+-        let outer_compact = ctx
+-            .input(|i| i.viewport().outer_rect)
+-            .is_some_and(|r| r.width() <= 80.0);
++        // The window has really shrunk to the disc. Measured from the drawable area: Wayland
++        // never reports a window's outer rect, so `outer_rect` would keep this false there.
++        let outer_compact = ctx.viewport_rect().width() <= 80.0;
+         let pointer_entered = ctx.input(|i| {
+             i.pointer.delta() != Vec2::ZERO
+                 || i.events

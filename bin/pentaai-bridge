@@ -1,0 +1,2275 @@
+#!/usr/bin/env python3
+"""Cầu nối PentaAI / PentaKuru <-> các AI CLI trên máy (Claude Code, AGY, CLI tự thêm).
+
+Dùng phiên đăng nhập của chính CLI, không cần API key. Chỉ nghe 127.0.0.1:3901.
+
+  GET  /ping                      -> {"ok": true}
+  GET  /providers                 -> danh sách nguồn + đã cài / đã đăng nhập
+  POST /providers  {"providers": [...]}   lưu danh sách (~/.config/pentaai/providers.json)
+  POST /login      {"id": "..."}  mở Konsole chạy lệnh đăng nhập của nguồn đó
+  POST /ask        {"prompt", "provider", "model", "session"} -> {"reply", "session"}
+  GET  /v1/models, POST /v1/chat/completions   kiểu OpenAI, cho PentaKuru (Custom provider)
+  GET  /notes | POST /notes {folder,id,body} | POST /notes/delete {folder,id}   (chung với PentaKuru)
+  GET  /apps | POST /launch {id}      ứng dụng (.desktop, và app Frappe dạng frappe:<app>)
+  GET  /systems | POST /systems {id, op: start|stop}   hệ thống chạy nền từ Penta/Frappe Store
+  GET  /files?q=...                   tìm file (Baloo)
+  POST /project {name}                tạo thư mục ~/PentaAI/<tên> cho dự án
+  POST /flow/start {task, steps:[{agent, job}]} -> {id};  GET /flow/status?id=;  POST /flow/stop {id}
+  POST /agent/refine {agent, goal}    AI viết lại hướng dẫn cho agent -> {text}
+  GET  /ui/wait?since=N (long-poll) | POST /ui/toggle {action, page}   ẩn/hiện khung PentaAI
+
+Chống trang web gọi trộm: Host phải là 127.0.0.1/localhost, và mọi POST phải có
+header X-PentaOS hoặc Authorization (trình duyệt không tự gửi được nếu không qua CORS).
+"""
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import configparser
+import glob
+import re
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import penta_systems
+
+HOST, PORT = "127.0.0.1", 3901
+HOME = os.path.expanduser("~")
+CONF = os.path.join(HOME, ".config/pentaai/providers.json")
+CLAUDE_MODELS = ["haiku", "sonnet", "opus", "fable"]     # alias, luôn trỏ tới bản mới nhất
+# Mô tả theo dòng model (không ghi số phiên bản: tên + số lấy tự động, xem model_names()).
+FAMILY_INFO = {
+    "haiku": ("Nhanh", "Trả lời nhanh nhất, ít tốn lượt dùng. Hợp hỏi nhanh, dịch, tóm tắt."),
+    "sonnet": ("Cân bằng", "Cân bằng tốc độ và chất lượng. Hợp việc hằng ngày: viết, phân tích, code."),
+    "opus": ("Mạnh", "Suy luận sâu và cẩn thận. Hợp việc khó, tài liệu dài. Tốn lượt dùng hơn."),
+    "fable": ("Dòng mới", "Dòng model mới của Anthropic, cho việc phức tạp nhiều bước."),
+}
+MODELS_CACHE = os.path.join(os.path.expanduser("~"), ".cache/pentaai/claude-models.json")
+EFFORTS = ["low", "medium", "high", "xhigh", "max"]
+MODEL_RE = re.compile(r"^[A-Za-z0-9._:\[\]/-]{1,80}$")
+AGENTS_DIR = os.path.join(os.path.expanduser("~"), "PentaAI", "Agents")
+NOTES = os.path.join(HOME, ".local/opt/pentakuru/Penteye Notes")
+PROJECTS = os.path.join(HOME, "PentaAI")
+
+# Nguồn có sẵn: bấm Cài đặt / Đăng nhập là xong, không cần gõ lệnh.
+PRESETS = [
+    {"id": "claude", "name": "Claude Code", "kind": "claude", "builtin": True,
+     "desc": "Trợ lý của Anthropic. Đăng nhập bằng tài khoản Claude (Pro/Max/Team).",
+     "cmd": "claude", "login": "claude auth login",
+     "install": "curl -fsSL https://claude.ai/install.sh | bash",
+     "models": CLAUDE_MODELS, "efforts": EFFORTS},
+    {"id": "agy", "name": "AGY (Antigravity)", "kind": "agy", "builtin": True,
+     "desc": "Trợ lý của Google (Gemini). Đăng nhập bằng tài khoản Google.",
+     "cmd": "agy", "login": "agy",
+     "login_hint": "Đăng nhập trong trình duyệt, xong gõ /quit trong Konsole.",
+     "install": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+     "models": []},
+]
+PRESET_IDS = {p["id"] for p in PRESETS}
+
+# ---------- trợ lý dùng API key (OpenAI, Gemini, Anthropic, OpenRouter, proxy...) ----------
+# Key không ghi vào providers.json: cất trong ví KDE (Secret Service, qua secret-tool).
+# Máy không có ví thì mới dùng file riêng quyền 0600.
+KEYS_FILE = os.path.join(HOME, ".config/pentaai/keys.json")
+API_SYSTEM = ("Bạn là PentaAI, trợ lý của hệ điều hành PentaOS. Trả lời bằng tiếng Việt, "
+              "ngắn gọn, dùng Markdown khi cần.")
+API_SESS = {}
+API_SESS_LOCK = threading.Lock()
+
+
+def _keys_file():
+    try:
+        with open(KEYS_FILE) as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def key_get(pid):
+    try:
+        r = subprocess.run(["secret-tool", "lookup", "service", "pentaai", "provider", pid],
+                           capture_output=True, text=True, timeout=10)
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return str(_keys_file().get(pid) or "")
+
+
+def key_set(pid, key, name=""):
+    key = key.strip()
+    if not key:
+        return key_del(pid)
+    try:
+        r = subprocess.run(["secret-tool", "store", "--label", f"PentaAI · {name or pid}",
+                            "service", "pentaai", "provider", pid],
+                           input=key, capture_output=True, text=True, timeout=15)
+        if r.returncode == 0:
+            d = _keys_file()
+            if d.pop(pid, None) is not None:
+                _write_keys(d)
+            return "wallet"
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    d = _keys_file()
+    d[pid] = key
+    _write_keys(d)
+    return "file"
+
+
+def _write_keys(d):
+    os.makedirs(os.path.dirname(KEYS_FILE), exist_ok=True)
+    fd = os.open(KEYS_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(d, f)
+
+
+def key_del(pid):
+    try:
+        subprocess.run(["secret-tool", "clear", "service", "pentaai", "provider", pid],
+                       capture_output=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    d = _keys_file()
+    if d.pop(pid, None) is not None:
+        _write_keys(d)
+    return "deleted"
+
+
+def _api_headers(base, key):
+    h = {"Content-Type": "application/json", "User-Agent": "PentaAI"}
+    if key:
+        h["Authorization"] = "Bearer " + key
+        if "anthropic.com" in base:
+            h["x-api-key"] = key
+            h["anthropic-version"] = "2023-06-01"
+    return h
+
+
+def _api_call(base, key, path, body=None, timeout=60):
+    url = base.rstrip("/") + path
+    if not url.startswith(("http://", "https://")):
+        raise ValueError("Base URL phải bắt đầu bằng http:// hoặc https://")
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method="POST" if data else "GET",
+                                 headers=_api_headers(base, key))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", "replace")
+        try:
+            j = json.loads(raw)
+            j = j[0] if isinstance(j, list) and j else j
+            err = j.get("error") if isinstance(j, dict) else None
+            msg = (err.get("message") if isinstance(err, dict) else err) or raw
+        except ValueError:
+            msg = raw
+        raise RuntimeError(f"HTTP {e.code}: {str(msg)[:300]}") from None
+    except urllib.error.URLError as e:
+        raise RuntimeError(f"Không kết nối được {url}: {e.reason}") from None
+
+
+def api_models(base, key):
+    d = _api_call(base, key, "/models", timeout=20)
+    items = d.get("data") if isinstance(d, dict) else d
+    if isinstance(d, dict) and not items:
+        items = d.get("models")
+    out = []
+    for m in items or []:
+        mid = m.get("id") or m.get("name") if isinstance(m, dict) else m
+        if isinstance(mid, str) and mid:
+            out.append(mid.removeprefix("models/"))
+    return sorted(set(out))
+
+
+def api_chat(base, key, model, messages, timeout=300):
+    d = _api_call(base, key, "/chat/completions",
+                  {"model": model, "messages": messages}, timeout=timeout)
+    try:
+        c = d["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError):
+        raise RuntimeError("Trả lời không đúng định dạng OpenAI: " + json.dumps(d)[:200]) from None
+    return content_text(c).strip()
+
+
+def run_api(p, prompt, session="", model="", system=None):
+    key = key_get(p["id"])
+    if not key and "127.0.0.1" not in p.get("base", "") and "localhost" not in p.get("base", ""):
+        return f"Chưa nhập API key cho {p['name']}. Vào Cài đặt PentaAI → {p['name']} → Nhập key.", session
+    model = model or (p.get("models") or [""])[0]
+    if not model:
+        return f"Chưa chọn model cho {p['name']}. Vào Cài đặt PentaAI → Sửa → chọn model.", session
+    with API_SESS_LOCK:
+        sid = session if session in API_SESS else "api-" + uuid.uuid4().hex[:12]
+        hist = list(API_SESS.get(sid, []))
+    user = {"role": "user", "content": prompt}
+    pb = personal_block()
+    msgs = [{"role": "system", "content": (system or API_SYSTEM) + ("\n\n" + pb if pb else "")}] + hist[-20:] + [user]
+    try:
+        reply = api_chat(p["base"], key, model, msgs)
+    except (RuntimeError, ValueError) as e:
+        return f"Lỗi {p['name']} ({model}): {e}", sid
+    with API_SESS_LOCK:
+        API_SESS[sid] = (hist + [user, {"role": "assistant", "content": reply}])[-40:]
+        while len(API_SESS) > 200:
+            API_SESS.pop(next(iter(API_SESS)))
+    return reply or "(không có nội dung)", sid
+
+SYSTEM = (
+    "Bạn là PentaAI, trợ lý của hệ điều hành PentaOS (EndeavourOS, KDE Plasma 6, Wayland). "
+    "Trả lời bằng tiếng Việt, ngắn gọn, dùng Markdown khi cần. "
+    "Khi người dùng nhờ thao tác trên máy (mở file/app, tạo thư mục, đổi hình nền, sáng/tối), "
+    "hãy làm bằng công cụ được phép rồi báo ngắn kết quả. "
+    "Mở file/app: xdg-open hoặc gtk-launch. Đổi giao diện: plasma-apply-colorscheme "
+    "(BreezeDark/BreezeLight), plasma-apply-wallpaperimage <ảnh>."
+)
+
+# Chỉ các việc an toàn, đảo ngược được. Việc khác bị từ chối (chưa có hộp hỏi đồng ý).
+ALLOWED = [
+    "Read", "Glob", "Grep", "WebSearch", "WebFetch",
+    "Bash(mkdir *)", "Bash(xdg-open *)", "Bash(gtk-launch *)", "Bash(ls *)",
+    "Bash(plasma-apply-colorscheme *)", "Bash(plasma-apply-wallpaperimage *)",
+]
+
+
+# ---------- Personal: lời dặn (system prompt) + hồ sơ người dùng tự học, có giới hạn ----------
+# ~/.config/pentaai/personal.json. Hồ sơ là bản TÓM TẮT do AI viết lại sau vài lượt chat,
+# luôn cắt về <= limit ký tự để không phình. Dùng chung cho Claude Code, AGY, CLI và API key.
+PERSONAL = os.path.join(HOME, ".config/pentaai/personal.json")
+PERSONAL_LOCK = threading.Lock()
+LEARN_EVERY = 4                       # học sau mỗi 4 lượt chat
+SECRET_RE = re.compile(r"(sk-[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|"
+                       r"eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_.-]+|\b[0-9a-fA-F]{32,}\b)")
+_learning = {"on": False, "error": ""}
+
+
+def personal_load():
+    d = {"system": "", "profile": "", "auto": True, "limit": 1200, "pending": [], "updated": 0, "turns": 0,
+         "full": True}
+    try:
+        with open(PERSONAL) as f:
+            x = json.load(f)
+        if isinstance(x, dict):
+            d.update({k: x[k] for k in d if k in x})
+    except (OSError, ValueError):
+        pass
+    d["limit"] = max(300, min(4000, int(d.get("limit") or 1200)))
+    return d
+
+
+def personal_save(d):
+    os.makedirs(os.path.dirname(PERSONAL), exist_ok=True)
+    tmp = PERSONAL + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(d, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, PERSONAL)
+
+
+def clip_profile(text, limit):
+    """Cắt hồ sơ về <= limit ký tự, cắt ở cuối dòng cho gọn."""
+    text = SECRET_RE.sub("[đã ẩn]", (text or "").strip())
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    return cut[:cut.rfind("\n")].rstrip() if "\n" in cut else cut.rstrip()
+
+
+def personal_block():
+    d = personal_load()
+    parts = []
+    if d["system"].strip():
+        parts.append("[Lời dặn của người dùng, luôn làm theo]\n" + d["system"].strip())
+    if d["profile"].strip():
+        parts.append("[Hiểu biết về người dùng (tóm tắt, dùng để phục vụ đúng ý, không nhắc lại)]\n"
+                     + d["profile"].strip())
+    return "\n\n".join(parts)
+
+
+def personal_note(p, prompt, reply):
+    """Ghi lượt chat vào hàng chờ; đủ LEARN_EVERY lượt thì AI tự cập nhật hồ sơ (chạy nền)."""
+    if not reply or reply.startswith(("Lỗi", "Chưa ", "(đã dừng)")):
+        return
+    with PERSONAL_LOCK:
+        d = personal_load()
+        if not d["auto"]:
+            return
+        d["pending"] = (d["pending"] + [{"q": SECRET_RE.sub("[đã ẩn]", prompt)[:500],
+                                         "a": SECRET_RE.sub("[đã ẩn]", reply)[:400]}])[-12:]
+        d["turns"] = int(d.get("turns") or 0) + 1
+        personal_save(d)
+        due = len(d["pending"]) >= LEARN_EVERY
+    if due:
+        personal_learn_async(p)
+
+
+def personal_learn_async(p=None):
+    with PERSONAL_LOCK:
+        if _learning["on"]:
+            return False
+        _learning["on"] = True
+    threading.Thread(target=_personal_learn, args=(p,), daemon=True).start()
+    return True
+
+
+def _learner(p):
+    """Chọn AI để tóm tắt hồ sơ: Claude Code (haiku, rẻ và nhanh) nếu có, không thì nguồn đang dùng."""
+    c = find("claude")
+    if c and binary(c):
+        return c
+    return p if p and p.get("kind") in ("api", "agy") else None
+
+
+def _personal_learn(p):
+    try:
+        d = personal_load()
+        if not d["pending"]:
+            return
+        lim = d["limit"]
+        system = ("Bạn cập nhật HỒ SƠ NGƯỜI DÙNG cho trợ lý PentaAI trên hệ điều hành PentaOS. "
+                  "Chỉ giữ điều bền vững, giúp phục vụ người dùng tốt hơn lâu dài: cách xưng hô, ngôn ngữ, "
+                  "nghề nghiệp, dự án đang làm, sở thích, thói quen làm việc, công cụ hay dùng, điều họ không thích. "
+                  "KHÔNG ghi: mật khẩu, key, token, số tài khoản, địa chỉ nhà, sức khỏe hay thông tin nhạy cảm, "
+                  "chi tiết vụn vặt của từng câu hỏi. Gộp ý trùng, bỏ ý cũ đã sai, ưu tiên điều mới. "
+                  f"Viết gạch đầu dòng tiếng Việt ngắn gọn, TỔNG CỘNG TỐI ĐA {lim} KÝ TỰ. "
+                  "Chỉ trả về hồ sơ, không giải thích, không mở đầu.")
+        turns = "\n\n".join(f"Người dùng: {t['q']}\nTrợ lý: {t['a']}" for t in d["pending"])
+        user = f"Hồ sơ hiện tại:\n{d['profile'] or '(trống)'}\n\nCác lượt trò chuyện mới:\n{turns}"
+        lp = _learner(p)
+        if not lp:
+            _learning["error"] = "Chưa có trợ lý nào để tóm tắt hồ sơ (cần Claude Code hoặc AI dùng API key)."
+            return
+        if lp["kind"] == "claude":
+            out, _ = run_claude(lp, user, model="haiku", agent=False, system=system)
+        elif lp["kind"] == "api":
+            try:
+                out = api_chat(lp["base"], key_get(lp["id"]), (lp.get("models") or [""])[0],
+                               [{"role": "system", "content": system}, {"role": "user", "content": user}], timeout=120)
+            except (RuntimeError, ValueError) as e:
+                out = f"Lỗi {e}"
+        else:
+            out, _ = run_agy(lp, system + "\n\n" + user)
+        if not out or out.startswith("Lỗi"):
+            _learning["error"] = (out or "Không có trả lời")[:200]
+            return
+        with PERSONAL_LOCK:
+            d2 = personal_load()
+            n = len(d["pending"])
+            d2["profile"] = clip_profile(out, d2["limit"])
+            d2["pending"] = d2["pending"][n:]          # giữ lượt mới đến trong lúc đang học
+            d2["updated"] = int(time.time())
+            personal_save(d2)
+        _learning["error"] = ""
+    finally:
+        _learning["on"] = False
+
+
+# ---------- danh sách nguồn ----------
+def load_providers():
+    """Nguồn có sẵn + CLI người dùng tự thêm (~/.config/pentaai/providers.json)."""
+    custom = []
+    try:
+        with open(CONF) as f:
+            lst = json.load(f)
+        if isinstance(lst, list):
+            custom = [p for p in lst if isinstance(p, dict) and p.get("id") not in PRESET_IDS]
+    except (OSError, ValueError):
+        pass
+    out = [dict(p) for p in PRESETS] + custom
+    for p in out:
+        if p["id"] == "claude":
+            p["models"], p["model_info"] = claude_aliases(), claude_model_info()
+        elif p["id"] == "agy":
+            info = agy_model_info(p)
+            p["models"], p["model_info"] = [m["id"] for m in info], info
+    return out
+
+
+# ---------- model của AGY: đọc từ `agy models` (cần đã đăng nhập), giữ 6 giờ ----------
+_agy_models = {"at": 0, "list": [], "busy": False}
+_agy_lock = threading.Lock()
+
+
+def _agy_fetch(b):
+    try:
+        r = subprocess.run([b, "models"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    out = []
+    for line in r.stdout.splitlines():
+        mid, _, name = line.partition("\t")
+        mid, name = mid.strip(), name.strip()
+        if name and MODEL_RE.match(mid):
+            out.append({"id": mid, "name": name, "tag": "", "desc": "", "note": ""})
+    return out or None
+
+
+def _agy_refresh(b):
+    lst = _agy_fetch(b)
+    with _agy_lock:
+        if lst:
+            _agy_models["list"] = lst
+        _agy_models["at"] = time.time()
+        _agy_models["busy"] = False
+
+
+def agy_model_info(p):
+    b = binary(p)
+    if not b:
+        return []
+    with _agy_lock:
+        lst, age, busy = _agy_models["list"], time.time() - _agy_models["at"], _agy_models["busy"]
+        if not busy and (not lst or age > 6 * 3600) and age > 60:
+            _agy_models["busy"] = True
+            start = True
+        else:
+            start = False
+    if start:
+        if lst:
+            threading.Thread(target=_agy_refresh, args=(b,), daemon=True).start()
+        else:
+            _agy_refresh(b)   # lần đầu: chờ để menu có ngay danh sách
+    with _agy_lock:
+        return list(_agy_models["list"])
+
+
+# ---------- tên model tự cập nhật ----------
+# Alias (haiku, opus...) của Claude Code luôn trỏ tới bản mới nhất. Cầu nối ghi lại alias đang
+# trỏ tới model nào (lấy từ "modelUsage" trong kết quả JSON) để hiện đúng tên, vd "Opus 5.5".
+# Học mỗi lần chat, và dò lại khi Claude Code có bản mới hoặc sau 7 ngày.
+_models = {"version": "", "checked": 0, "map": {}, "aliases": []}
+_models_lock = threading.Lock()
+
+
+def _models_load():
+    try:
+        with open(MODELS_CACHE) as f:
+            d = json.load(f)
+        if isinstance(d, dict) and isinstance(d.get("map"), dict):
+            _models.update(d)
+    except (OSError, ValueError):
+        pass
+
+
+def _models_save():
+    os.makedirs(os.path.dirname(MODELS_CACHE), exist_ok=True)
+    tmp = MODELS_CACHE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(_models, f, indent=2)
+    os.replace(tmp, MODELS_CACHE)
+
+
+def pretty_model(mid):
+    """claude-opus-5-5 -> Opus 5.5; claude-sonnet-6-20270101 -> Sonnet 6; khác -> giữ nguyên."""
+    m = re.match(r"^claude-([a-z]+)-(\d+(?:-\d{1,2})?)(?:-\d{8})?(?:\[.*\])?$", mid or "")
+    return f"{m.group(1).capitalize()} {m.group(2).replace('-', '.')}" if m else (mid or "")
+
+
+def learn_model(alias, usage):
+    """Ghi alias -> id model thật từ modelUsage của một lần chạy."""
+    if not isinstance(usage, dict) or not usage:
+        return
+    ids = [(v.get("canonicalModel") if isinstance(v, dict) else None) or k for k, v in usage.items()]
+    # Claude Code luôn chạy kèm một lệnh Haiku nhỏ ở nền -> chọn model đúng dòng của alias;
+    # với "Mặc định" thì bỏ Haiku nền nếu còn model khác.
+    if alias:
+        ids = [i for i in ids if f"-{alias}-" in i or i.endswith("-" + alias)]
+    elif len(ids) > 1:
+        ids = [i for i in ids if "-haiku-" not in i] or ids
+    if len(ids) != 1:
+        return
+    with _models_lock:
+        _models.setdefault("unavailable", {}).pop(alias, None)
+        if _models["map"].get(alias) != ids[0]:
+            _models["map"][alias] = ids[0]
+            _models_save()
+
+
+def claude_aliases():
+    seen = []
+    for a in CLAUDE_MODELS + list(_models.get("aliases") or []):
+        if a not in seen:
+            seen.append(a)
+    return seen
+
+
+def claude_model_info():
+    out = []
+    for a in claude_aliases():
+        tag, desc = FAMILY_INFO.get(a, ("Mới", "Model mới của Anthropic."))
+        mid = _models["map"].get(a, "")
+        name = pretty_model(mid) if mid else ((_models.get("names") or {}).get(a) or a.capitalize())
+        why = (_models.get("unavailable") or {}).get(a, "")
+        note = ""
+        if why:
+            note = ("Gói Claude hiện tại cần mua thêm lượt (usage credits) để dùng model này."
+                    if "credit" in why.lower() else "Gói Claude hiện tại chưa dùng được model này.")
+        out.append({"id": a, "name": name, "tag": tag, "desc": desc, "full": mid, "note": note})
+    return out
+
+
+def claude_default_name():
+    mid = _models["map"].get("")
+    return pretty_model(mid) if mid else ""
+
+
+def refresh_models(force=False):
+    """Khi Claude Code đổi phiên bản (hoặc quá 7 ngày): đọc alias mới trong `claude --help`
+    và hỏi thử mỗi alias một câu rất ngắn để biết nó đang là model nào."""
+    p = next((x for x in PRESETS if x["id"] == "claude"), None)
+    b = binary(p) if p else None
+    if not b:
+        return
+    try:
+        ver = subprocess.run([b, "--version"], capture_output=True, text=True, timeout=20).stdout.strip()
+        helptext = subprocess.run([b, "--help"], capture_output=True, text=True, timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return
+    if not force and ver == _models.get("version") and time.time() - _models.get("checked", 0) < 7 * 86400:
+        return
+    # alias mới (nếu có) được nêu trong phần --model của trợ giúp: (e.g. 'fable', 'opus', or 'sonnet')
+    sect = re.search(r"--model <model>(.*?)(?:\n\s+-|\Z)", helptext, re.S)
+    found = re.findall(r"'([a-z]{3,12})'", sect.group(1)) if sect else []
+    for a in [""] + claude_aliases() + [x for x in found if x not in claude_aliases()]:
+        cmd = [b, "-p", "Trả lời đúng một chữ: ok", "--output-format", "json", "--tools", "",
+               "--no-session-persistence", "--strict-mcp-config"] + (["--model", a] if a else [])
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, cwd=HOME)
+            d = json.loads(r.stdout)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            continue
+        if d.get("is_error"):
+            # vd: "Fable 5.2 requires usage credits..." -> nhớ tên và lý do không dùng được
+            msg = str(d.get("result") or "")
+            if a:
+                with _models_lock:
+                    _models.setdefault("unavailable", {})[a] = msg[:200]
+                    _models.setdefault("names", {})[a] = (re.match(r"^([A-Z][a-z]+ \d+(?:\.\d+)?) ", msg) or [None, ""])[1]
+        else:
+            learn_model(a, d.get("modelUsage"))
+            if a and a not in claude_aliases():
+                _models.setdefault("aliases", []).append(a)
+    with _models_lock:
+        _models["version"], _models["checked"] = ver, time.time()
+        _models_save()
+
+
+def watch_models():
+    while True:
+        try:
+            refresh_models()
+        except Exception:
+            pass
+        time.sleep(6 * 3600)
+
+
+def save_providers(lst):
+    clean = []
+    for p in lst:
+        if not isinstance(p, dict) or p.get("id") in PRESET_IDS:
+            continue    # nguồn có sẵn không lưu vào file
+        pid = re.sub(r"[^a-z0-9-]", "", str(p.get("id") or "").strip().lower())[:40] or uuid.uuid4().hex[:8]
+        if p.get("kind") == "api":
+            base = str(p.get("base") or "").strip()
+            if not base.startswith(("http://", "https://")):
+                continue
+            clean.append({
+                "id": pid, "name": str(p.get("name") or pid)[:40], "kind": "api", "base": base,
+                "models": [str(m).strip() for m in (p.get("models") or []) if str(m).strip()][:30],
+            })
+            continue
+        kind = "claude" if p.get("kind") == "claude" else "cli"
+        clean.append({
+            "id": pid, "name": str(p.get("name") or pid)[:40], "kind": kind,
+            "cmd": str(p.get("cmd") or "").strip(), "login": str(p.get("login") or "").strip(),
+            "models": [str(m) for m in (p.get("models") or []) if str(m).strip()][:12],
+        })
+    kept = {p["id"] for p in clean}
+    for old_p in load_providers():
+        if old_p.get("kind") == "api" and old_p["id"] not in kept:
+            key_del(old_p["id"])
+    os.makedirs(os.path.dirname(CONF), exist_ok=True)
+    with open(CONF, "w") as f:
+        json.dump(clean, f, ensure_ascii=False, indent=2)
+    return clean
+
+
+def find(pid):
+    for p in load_providers():
+        if p["id"] == pid:
+            return p
+    return None
+
+
+def binary(p):
+    try:
+        first = shlex.split(p.get("cmd") or "")[0]
+    except (IndexError, ValueError):
+        return None
+    return shutil.which(first) or (shutil.which(first, path=os.path.join(HOME, ".local/bin")))
+
+
+def status(p):
+    if p.get("kind") == "api":
+        local = "127.0.0.1" in p.get("base", "") or "localhost" in p.get("base", "")
+        return {"installed": True, "loggedIn": bool(local or key_get(p["id"]))}
+    b = binary(p)
+    s = {"installed": bool(b), "loggedIn": None}
+    if b and p.get("kind") == "claude":
+        try:
+            out = subprocess.run([b, "auth", "status", "--json"], capture_output=True,
+                                 text=True, timeout=15).stdout
+            s["loggedIn"] = bool(json.loads(out).get("loggedIn"))
+        except Exception:
+            s["loggedIn"] = False
+    return s
+
+
+def default_provider():
+    """Nguồn mặc định cho PentaKuru: nguồn đầu tiên đã cài."""
+    for p in load_providers():
+        if binary(p):
+            return p
+    return None
+
+
+# ---------- chạy CLI ----------
+def safe_cwd(cwd):
+    cwd = os.path.realpath(os.path.expanduser(cwd or HOME))
+    if cwd != HOME and not cwd.startswith(HOME + os.sep):
+        return HOME
+    os.makedirs(cwd, exist_ok=True)
+    return cwd
+
+
+class Job:
+    """Một lần chạy agent / flow: giữ tiến trình đang chạy để bấm Dừng được."""
+    def __init__(self):
+        self.proc = None
+        self.procs = set()          # nhánh song song: nhiều tiến trình cùng lúc
+        self.stopped = False
+
+
+def execute(argv, cwd, timeout, stdin_text=None, job=None):
+    """Chạy lệnh, trả (returncode, stdout, stderr). Ném TimeoutExpired khi quá giờ."""
+    proc = subprocess.Popen(argv, cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+                            start_new_session=True)
+    if job:
+        job.proc = proc
+        job.procs.add(proc)
+    try:
+        out, err = proc.communicate(stdin_text, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        raise
+    finally:
+        if job:
+            job.proc = None
+            job.procs.discard(proc)
+    return proc.returncode, out, err
+
+
+STREAM_IDLE = 20 * 60      # khung chat: im lặng quá 20 phút mới dừng
+STREAM_MAX = 3 * 3600      # tổng tối đa 3 giờ
+RUN_MAX = 30 * 60          # chạy không stream (agent, PentaKuru): tối đa 30 phút
+
+
+def execute_stream(argv, cwd, timeout, on_event, job=None):
+    """Chạy Claude Code --output-format stream-json: gọi on_event(sự kiện) ngay khi có, trả (mã, sự kiện result, stderr)."""
+    proc = subprocess.Popen(argv, cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            stdin=subprocess.DEVNULL, start_new_session=True, bufsize=1)
+    if job:
+        job.proc = proc
+        job.procs.add(proc)
+    err, late = [], {"v": False}
+    reader = threading.Thread(target=lambda: err.append(proc.stderr.read()), daemon=True)
+    reader.start()
+
+    # timeout = thời gian IM LẶNG tối đa (không có sự kiện nào), không phải tổng thời gian:
+    # việc dài vẫn chạy tiếp khi Claude còn làm; tổng tối đa STREAM_MAX giây cho chắc.
+    def kill():
+        late["v"] = True
+        try:
+            os.killpg(proc.pid, 9)
+        except OSError:
+            proc.kill()
+    t0 = time.time()
+    timer = threading.Timer(timeout, kill)
+    timer.start()
+    result = None
+    try:
+        for line in proc.stdout:
+            timer.cancel()
+            if not late["v"]:
+                timer = threading.Timer(max(1, min(timeout, STREAM_MAX - (time.time() - t0))), kill)
+                timer.start()
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if e.get("type") == "result":
+                result = e
+            else:
+                try:
+                    on_event(e)
+                except Exception:       # lỗi hiển thị không được làm hỏng lần chạy
+                    pass
+        proc.wait()
+    finally:
+        timer.cancel()
+        if job:
+            job.proc = None
+            job.procs.discard(proc)
+    reader.join(2)
+    if late["v"]:
+        raise subprocess.TimeoutExpired(argv, timeout)
+    return proc.returncode, result, "".join(err)
+
+
+def claude_default_model():
+    """Model mặc định anh đặt cho Claude Code (~/.claude/settings.json "model"); không có thì "default"."""
+    try:
+        with open(os.path.join(HOME, ".claude", "settings.json")) as f:
+            m = str(json.load(f).get("model") or "").strip()
+        if re.fullmatch(r"[A-Za-z0-9._\[\]-]{2,60}", m):
+            return m
+    except (OSError, ValueError, AttributeError):
+        pass
+    return "default"
+
+
+def model_ok(p, model):
+    return bool(model) and (model in (p.get("models") or []) or bool(MODEL_RE.match(model)))
+
+
+SYSTEM_CHAT = (
+    "\n\nĐang ở CHẾ ĐỘ CHỈ CHAT: không có công cụ, không thao tác được trên máy. Nếu người dùng nhờ làm việc trên máy "
+    "(mở app, sửa tệp, chạy lệnh…), hãy trả lời ngắn rằng cần chuyển sang chế độ An toàn hoặc Toàn quyền "
+    "ở nút chế độ dưới ô nhập, rồi hướng dẫn họ tự làm nếu đơn giản."
+)
+SYSTEM_CHAT_FILES = " Riêng tệp đính kèm ở đầu câu hỏi: hãy xem bằng công cụ Read rồi trả lời."
+CHAT_MODES = ("chat", "safe", "full")
+
+SYSTEM_FULL = (
+    "\n\nBạn có TOÀN QUYỀN trên máy của người dùng (sửa file, chạy lệnh bất kỳ). "
+    "Làm luôn việc được nhờ, không hỏi lại. Cẩn thận với việc khó đảo ngược (xóa, ghi đè): "
+    "sao lưu trước khi sửa file quan trọng. Lệnh cần sudo: nếu không có quyền thì nhờ người dùng tự chạy."
+)
+
+
+def full_access():
+    return bool(personal_load().get("full", True))
+
+
+def default_mode():
+    d = personal_load()
+    return d.get("mode") if d.get("mode") in CHAT_MODES else ("full" if d.get("full", True) else "safe")
+
+
+# ---------- Tài khoản lập trình: Git, GitHub, Hugging Face (chuẩn bị cho Penta Store) ----------
+DEV_PKGS = "git git-lfs github-cli python-huggingface-hub"
+_acct_cache = {"t": 0.0, "v": None}
+
+
+def _out(cmd, timeout=10):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return r.returncode, (r.stdout + r.stderr).strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return -1, ""
+
+
+def accounts(fresh=False):
+    """Trạng thái: đã cài chưa, đã đăng nhập tài khoản nào. Lưu tạm 8 giây (hf whoami cần mạng)."""
+    if not fresh and _acct_cache["v"] and time.time() - _acct_cache["t"] < 8:
+        return _acct_cache["v"]
+    git = {"installed": bool(shutil.which("git")),
+           "name": _out(["git", "config", "--global", "user.name"])[1] if shutil.which("git") else "",
+           "email": _out(["git", "config", "--global", "user.email"])[1] if shutil.which("git") else "",
+           "lfs": bool(shutil.which("git-lfs"))}
+    gh = {"installed": bool(shutil.which("gh")), "user": ""}
+    if gh["installed"]:
+        code, o = _out(["gh", "auth", "status", "--hostname", "github.com"])
+        m = re.search(r"account (\S+)", o)
+        gh["user"] = m.group(1) if code == 0 and m else ""
+    hf = {"installed": bool(shutil.which("hf")), "user": ""}
+    if hf["installed"]:
+        code, o = _out(["hf", "auth", "whoami"], 12)
+        lines = [l for l in o.splitlines() if l.strip()]
+        if code == 0 and lines and "not logged" not in o.lower():
+            hf["user"] = re.sub(r"^(user:\s*|✓.*as\s+)", "", lines[0].strip(), flags=re.I).split()[0]
+    v = {"git": git, "github": gh, "hf": hf, "pkgs": DEV_PKGS}
+    _acct_cache.update(t=time.time(), v=v)
+    return v
+
+
+def in_terminal(title, script, hint=""):
+    """Mở Konsole chạy lệnh (đăng nhập / cài đặt cần người dùng gõ), xong nhấn Enter để đóng."""
+    body = ('export PATH="$HOME/.local/bin:$PATH"; echo "== ' + title + ' =="; '
+            + ('echo "' + hint.replace('"', '\\"') + '"; ' if hint else "")
+            + 'echo; ' + script + '; echo; read -rp "Xong. Nhấn Enter để đóng, rồi quay lại PentaAI..."')
+    subprocess.Popen(["setsid", "-f", "konsole", "--hide-menubar", "-p", "tabtitle=" + title,
+                      "-e", "bash", "-lc", body],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+ACCT_CMDS = {
+    "install": ("Cài Git, GitHub, Hugging Face",
+                "sudo pacman -S --needed " + DEV_PKGS + " && git lfs install --skip-repo",
+                "Gõ mật khẩu máy tính (sudo) khi được hỏi."),
+    "github": ("Đăng nhập GitHub",
+               "gh auth login --hostname github.com --git-protocol https --web && gh auth setup-git",
+               "Nhấn Enter, trình duyệt mở trang GitHub: dán mã 8 ký tự hiện ở đây rồi bấm Authorize."),
+    "hf": ("Đăng nhập Hugging Face",
+           "xdg-open https://huggingface.co/settings/tokens >/dev/null 2>&1; hf auth login --add-to-git-credential",
+           "Trang Hugging Face vừa mở: tạo Access Token (loại Read là đủ), copy rồi dán vào đây. Hỏi 'git credential' thì gõ Y."),
+    "github-logout": ("Đăng xuất GitHub", "gh auth logout --hostname github.com", ""),
+    "hf-logout": ("Đăng xuất Hugging Face", "hf auth logout", ""),
+}
+
+
+# ---------- Tailscale: nối điện thoại <-> máy tính ở mọi mạng (Cài đặt -> Kết nối) ----------
+
+
+def tailscale_state():
+    st = {"installed": bool(shutil.which("tailscale")), "service": False, "state": "", "authUrl": "",
+          "self": None, "account": "", "devices": []}
+    if not st["installed"]:
+        return st
+    st["service"] = subprocess.run(["systemctl", "is-active", "--quiet", "tailscaled"]).returncode == 0
+    if not st["service"]:
+        return st
+    code, o = _out(["tailscale", "status", "--json"], 8)
+    try:
+        d = json.loads(o)
+    except ValueError:
+        return st
+    st["state"] = d.get("BackendState") or ""
+    st["authUrl"] = d.get("AuthURL") or ""
+    st["account"] = (d.get("CurrentTailnet") or {}).get("Name") or ""
+    me = d.get("Self") or {}
+    if me:
+        st["self"] = {"name": me.get("HostName", ""), "ip": (me.get("TailscaleIPs") or [""])[0],
+                      "dns": (me.get("DNSName") or "").rstrip(".")}
+    devs = []
+    for q in (d.get("Peer") or {}).values():
+        devs.append({"name": q.get("HostName", ""), "os": q.get("OS", ""), "online": bool(q.get("Online")),
+                     "ip": (q.get("TailscaleIPs") or [""])[0], "seen": q.get("LastSeen", "")})
+    devs.sort(key=lambda x: (not x["online"], x["os"] not in ("android", "iOS"), x["name"].lower()))
+    st["devices"] = devs
+    return st
+
+
+def tailscale_run(action):
+    """up/down chạy thẳng (người dùng là operator); cài đặt / đăng nhập lần đầu mở Konsole (cần sudo)."""
+    op = "--operator=$USER"      # tên máy: lấy tên hệ thống, mỗi máy một tên
+    if action in ("up", "down"):
+        code, o = _out(["tailscale", action], 20)     # "up" không cờ: giữ nguyên cài đặt cũ
+        if code == 0:
+            return {"ok": True}
+        if "access denied" in o.lower() or "operator" in o.lower():   # chưa là operator -> cần sudo một lần
+            action = "login"
+        else:
+            return {"ok": False, "error": o[-300:]}
+    if action == "install":
+        in_terminal("Cài Tailscale", "sudo pacman -S --needed tailscale && sudo systemctl enable --now tailscaled"
+                    " && sudo tailscale up " + op, "Gõ mật khẩu máy tính (sudo). Hiện link login.tailscale.com thì mở link để đăng nhập.")
+        return {"ok": True, "terminal": True}
+    if action == "login":
+        in_terminal("Đăng nhập Tailscale", "sudo tailscale up " + op,
+                    "Gõ mật khẩu máy tính (sudo). Hiện link login.tailscale.com thì mở link, đăng nhập cùng tài khoản với điện thoại.")
+        return {"ok": True, "terminal": True}
+    if action == "admin":
+        subprocess.Popen(["xdg-open", "https://login.tailscale.com/admin/machines"],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return {"ok": True}
+    return {"ok": False, "error": "không rõ lệnh"}
+
+
+def run_claude(p, prompt, session="", model="", agent=True, system=None, cwd=HOME,
+               effort="", tools=None, instructions="", job=None, on_event=None, mode="", files=None):
+    """agent=True: có công cụ (tools=None -> bộ an toàn mặc định ALLOWED, hoặc danh sách nhóm quyền).
+    agent=False: chỉ hỏi đáp, không công cụ, không lưu phiên (cho PentaKuru / tinh chỉnh)."""
+    cmd = [binary(p), "-p", prompt, "--output-format", "json"]
+    if agent:
+        # chat nút Window: chế độ theo ô nhập (chat | safe | full), mặc định ở Cài đặt → Chung; agent theo quyền riêng
+        m = (mode if mode in CHAT_MODES else default_mode()) if tools is None else ""
+        full = m == "full"
+        if m == "chat":                 # chỉ chat: không công cụ, không MCP → ít token nhất, vẫn nhớ phiên
+            # có tệp/ảnh đính kèm: chỉ mở công cụ Read để xem được chúng
+            cmd += (["--tools", "Read", "--allowedTools", "Read"] if files else ["--tools", ""])
+            cmd += ["--strict-mcp-config", "--append-system-prompt",
+                    SYSTEM + SYSTEM_CHAT + (SYSTEM_CHAT_FILES if files else "") + ("\n\n" + instructions if instructions else "")]
+        elif full:
+            cmd += ["--permission-mode", "bypassPermissions", "--append-system-prompt",
+                    SYSTEM + SYSTEM_FULL + ("\n\n" + instructions if instructions else "")]
+        else:
+            allowed, mode = (ALLOWED, "default") if tools is None else tool_rules(tools)
+            cmd += ["--permission-mode", mode, "--append-system-prompt",
+                    SYSTEM + ("\n\n" + instructions if instructions else "")]
+            cmd += ["--allowedTools", ",".join(allowed)] if allowed else ["--tools", ""]
+        if session:
+            cmd += ["--resume", session]
+    else:
+        cmd += ["--tools", "", "--no-session-persistence", "--strict-mcp-config"]
+        if system:
+            cmd += ["--system-prompt", system]
+    if model_ok(p, model):
+        cmd += ["--model", model]
+    elif agent and session:
+        # Phiên cũ có thể lưu model của hãng khác (vd gpt-6-luna) -> --resume sẽ báo lỗi; dùng model mặc định.
+        # KHÔNG dùng "--model default": alias đó là mặc định của gói (vẫn Opus 5.5), bỏ qua model anh đặt
+        # trong ~/.claude/settings.json (Opus 5.6).
+        cmd += ["--model", claude_default_model()]
+    if effort in EFFORTS:
+        cmd += ["--effort", effort]
+    try:
+        if on_event:                    # khung chat: hiện chữ và từng bước ngay khi AI đang làm
+            cmd[cmd.index("json")] = "stream-json"
+            cmd += ["--verbose", "--include-partial-messages"]
+            code, res, err = execute_stream(cmd, cwd, STREAM_IDLE, on_event, job=job)
+            out = json.dumps(res) if res else ""
+        else:
+            code, out, err = execute(cmd, cwd, RUN_MAX, job=job)
+    except subprocess.TimeoutExpired:
+        return ("Claude Code im lặng quá 20 phút (hoặc chạy quá 3 giờ), em đã dừng." if on_event
+                else "Claude Code chạy quá 30 phút, em đã dừng."), session
+    if job and job.stopped:
+        return "(đã dừng)", session
+    r = subprocess.CompletedProcess(cmd, code, out, err)
+    try:
+        d = json.loads(r.stdout)
+    except ValueError:
+        err = (r.stderr or r.stdout).strip()[-600:]
+        if "login" in err.lower() or "auth" in err.lower():
+            err += "\n\nVào Cài đặt PentaAI → Claude Code → Đăng nhập."
+        return "Lỗi Claude Code:\n```\n" + err + "\n```", session
+    reply = d.get("result") or ""
+    if not d.get("is_error") and (model in claude_aliases() or not model):
+        learn_model(model if model_ok(p, model) else "", d.get("modelUsage"))
+    if d.get("is_error"):
+        reply = "Lỗi Claude Code: " + (reply or d.get("subtype", "không rõ"))
+    denied = d.get("permission_denials") or []
+    if denied:
+        names = sorted({x.get("tool_name", "?") for x in denied})
+        reply += "\n\n_Em chưa được phép dùng: " + ", ".join(names) + "._"
+    return reply or "(không có nội dung)", d.get("session_id", session)
+
+
+def run_agy(p, prompt, session="", model="", cwd=HOME, job=None):
+    """Antigravity CLI: agy -p ... --output-format json (tài liệu: antigravity.google/docs/cli/headless)."""
+    cmd = [binary(p), "-p", prompt, "--output-format", "json", "--print-timeout", "10m"]
+    if model_ok(p, model):
+        cmd += ["--model", model]
+    if session:
+        cmd += ["--conversation", session]
+    try:
+        code, out, err = execute(cmd, cwd, 660, job=job)
+    except subprocess.TimeoutExpired:
+        return "AGY chạy quá 10 phút, em đã dừng.", session
+    if job and job.stopped:
+        return "(đã dừng)", session
+    r = subprocess.CompletedProcess(cmd, code, out, err)
+    try:
+        d = json.loads(r.stdout)
+    except ValueError:
+        err = (r.stderr or r.stdout).strip()[-600:]
+        if "auth" in err.lower() or "login" in err.lower() or "sign" in err.lower():
+            return "AGY chưa đăng nhập. Vào Cài đặt PentaAI → AGY → Đăng nhập.", session
+        return "Lỗi AGY:\n```\n" + err + "\n```", session
+    if d.get("status") != "SUCCESS":
+        e = str(d.get("error") or d.get("status") or "không rõ")
+        if "auth" in e.lower():
+            e += "\n\nVào Cài đặt PentaAI → AGY → Đăng nhập."
+        return "Lỗi AGY: " + e, session
+    return d.get("response") or "(không có nội dung)", d.get("conversation_id") or session
+
+
+def run_cli(p, prompt, model="", cwd=HOME, job=None):
+    """CLI bất kỳ: {prompt} trong lệnh được thay bằng câu hỏi; không có thì gửi qua stdin."""
+    try:
+        parts = shlex.split(p.get("cmd") or "")
+    except ValueError:
+        return "Lệnh của nguồn này sai cú pháp."
+    if not parts:
+        return "Nguồn này chưa có lệnh."
+    b = binary(p)
+    if not b:
+        return f"Chưa cài `{parts[0]}`. Cài xong rồi bấm Đăng nhập trong Cài đặt PentaAI."
+    has_prompt = any("{prompt}" in x for x in parts)
+    argv = [b] + [x.replace("{prompt}", prompt).replace("{model}", model) for x in parts[1:]]
+    try:
+        code, out, err = execute(argv, cwd, 600, None if has_prompt else prompt, job=job)
+    except subprocess.TimeoutExpired:
+        return "CLI chạy quá 10 phút, em đã dừng."
+    if job and job.stopped:
+        return "(đã dừng)"
+    r = subprocess.CompletedProcess(argv, code, out, err)
+    out = r.stdout.strip()
+    if r.returncode != 0 and not out:
+        return f"Lỗi `{parts[0]}` (mã {r.returncode}):\n```\n{r.stderr.strip()[-600:]}\n```"
+    return out or "(không có nội dung)"
+
+
+def ask(req):
+    p = find(str(req.get("provider") or "claude")) or default_provider()
+    if not p:
+        return {"reply": "Chưa có AI CLI nào được cài (Claude Code, AGY...).", "session": ""}
+    prompt, model = str(req.get("prompt", "")), str(req.get("model") or "")
+    out = _ask(p, req, prompt, model)
+    personal_note(p, prompt, out.get("reply", ""))
+    return out
+
+
+def _ask(p, req, prompt, model, on_event=None):
+    cwd = safe_cwd(str(req.get("cwd") or ""))
+    session = str(req.get("session") or "")
+    pb = personal_block()
+    # CLI không có ô system prompt: kèm lời dặn + hồ sơ vào đầu câu hỏi (AGY: chỉ ở lượt đầu, phiên tự nhớ)
+    wrapped = f"{pb}\n\n---\n\n{prompt}" if pb else prompt
+    if p["kind"] == "claude":
+        if not binary(p):
+            return {"reply": "Chưa cài Claude Code (lệnh `claude`).", "session": ""}
+        reply, sess = run_claude(p, prompt, session, model, cwd=cwd,
+                                 effort=str(req.get("effort") or ""), instructions=pb,
+                                 job=req.get("_job"), on_event=on_event, mode=str(req.get("mode") or ""),
+                                 files=req.get("files"))
+        return {"reply": reply, "session": sess}
+    if p["kind"] == "api":
+        reply, sess = run_api(p, prompt, session, model)
+        return {"reply": reply, "session": sess}
+    if not binary(p):
+        return {"reply": f"Chưa cài {p['name']}. Vào Cài đặt PentaAI → bấm Cài đặt.", "session": ""}
+    if p["kind"] == "agy":
+        reply, sess = run_agy(p, prompt if session else wrapped, session, model, cwd=cwd)
+        return {"reply": reply, "session": sess}
+    return {"reply": run_cli(p, wrapped, model, cwd=cwd), "session": ""}
+
+
+# ---------- Khung chat kiểu Claude Code: chữ hiện dần + từng bước công cụ ----------
+TOOL_VI = {"Bash": "Chạy lệnh", "Read": "Đọc tệp", "Write": "Tạo tệp", "Edit": "Sửa tệp", "MultiEdit": "Sửa tệp",
+           "NotebookEdit": "Sửa notebook", "Glob": "Tìm tệp", "Grep": "Tìm trong tệp", "WebSearch": "Tìm trên web",
+           "WebFetch": "Đọc trang web", "TodoWrite": "Lập danh sách việc", "Task": "Giao việc cho agent phụ",
+           "Agent": "Giao việc cho agent phụ", "Skill": "Dùng kỹ năng"}
+CHAT_RUNS = {}
+CHAT_LOCK = threading.Lock()
+
+
+class ChatRun(Job):
+    def __init__(self):
+        super().__init__()
+        self.events, self.done, self.reply, self.session = [], False, "", ""
+        self.cond = threading.Condition()
+        self.created = self.ended = time.time()
+
+    def push(self, e):
+        with self.cond:
+            self.events.append(e)
+            self.cond.notify_all()
+
+
+def tool_brief(name, inp):
+    inp = inp if isinstance(inp, dict) else {}
+    arg = (inp.get("command") or inp.get("file_path") or inp.get("notebook_path") or inp.get("path") or inp.get("query")
+           or inp.get("url") or inp.get("pattern") or inp.get("description") or inp.get("skill") or "")
+    if name.startswith("mcp__"):
+        name = name.split("__")[-1]
+    return TOOL_VI.get(name, name), str(arg).replace(HOME, "~")[:240]
+
+
+def chat_event(run, e):
+    """Sự kiện stream-json của Claude Code → {t: text|tool|done|think} cho khung chat."""
+    if e.get("parent_tool_use_id"):            # bên trong agent phụ: không hiện
+        return
+    t = e.get("type")
+    if t == "stream_event":
+        ev = e.get("event") or {}
+        if ev.get("type") == "content_block_delta" and (ev.get("delta") or {}).get("type") == "text_delta":
+            run.push({"t": "text", "d": ev["delta"].get("text", "")})
+        elif ev.get("type") == "content_block_start" and (ev.get("content_block") or {}).get("type") == "thinking":
+            run.push({"t": "think"})
+    elif t == "assistant":
+        for b in (e.get("message") or {}).get("content") or []:
+            if b.get("type") == "tool_use":
+                label, arg = tool_brief(str(b.get("name") or "?"), b.get("input"))
+                run.push({"t": "tool", "id": b.get("id"), "name": label, "arg": arg})
+    elif t == "user":
+        content = (e.get("message") or {}).get("content")
+        for b in content if isinstance(content, list) else []:
+            if isinstance(b, dict) and b.get("type") == "tool_result":
+                out = b.get("content")
+                if isinstance(out, list):
+                    out = "\n".join(str(x.get("text", "")) for x in out if isinstance(x, dict))
+                run.push({"t": "done", "id": b.get("tool_use_id"), "err": bool(b.get("is_error")),
+                          "out": str(out or "").replace(HOME, "~")[:2000]})
+
+
+def chat_start(req):
+    rid = uuid.uuid4().hex[:12]
+    run = ChatRun()
+    with CHAT_LOCK:
+        for k in [k for k, r in CHAT_RUNS.items() if r.done and time.time() - r.ended > 7200]:
+            CHAT_RUNS.pop(k, None)
+        CHAT_RUNS[rid] = run
+
+    def work():
+        reply, sess = "", ""
+        try:
+            p = find(str(req.get("provider") or "claude")) or default_provider()
+            if not p:
+                reply = "Chưa có AI CLI nào được cài (Claude Code, AGY...)."
+            else:
+                prompt, model = str(req.get("prompt", "")), str(req.get("model") or "")
+                out = _ask(p, dict(req, _job=run), prompt, model, on_event=lambda e: chat_event(run, e))
+                reply, sess = out.get("reply", ""), out.get("session", "")
+                if not req.get("quiet"):              # AI Flow trên đồng hồ: chuyện riêng, không đưa vào hồ sơ
+                    personal_note(p, prompt, reply)
+        except Exception as ex:
+            reply = f"Lỗi cầu nối: {ex}"
+        with run.cond:
+            run.reply, run.session, run.ended, run.done = reply, sess, time.time(), True
+            run.cond.notify_all()
+    threading.Thread(target=work, daemon=True).start()
+    return {"id": rid}
+
+
+def chat_poll(rid, since):
+    run = CHAT_RUNS.get(rid)
+    if not run:
+        return None
+    with run.cond:
+        run.cond.wait_for(lambda: run.done or len(run.events) > since, timeout=20)
+        return {"events": run.events[since:], "n": len(run.events), "done": run.done,
+                "reply": run.reply if run.done else "", "session": run.session, "stopped": run.stopped}
+
+
+def chat_stop(rid):
+    run = CHAT_RUNS.get(rid)
+    if not run:
+        return False
+    run.stopped = True
+    for proc in list(run.procs) + ([run.proc] if run.proc else []):
+        try:
+            os.killpg(proc.pid, 15)
+        except OSError:
+            pass
+    return True
+
+
+# ---------- Agent Flow: agent tự tạo, giao việc, chạy nối tiếp ----------
+# Nhóm quyền người dùng bật/tắt cho từng agent (chỉ Claude Code có công cụ).
+TOOL_GROUPS = {
+    "read": ["Read", "Glob", "Grep", "Bash(ls *)"],
+    "web": ["WebSearch", "WebFetch"],
+    "write": ["Write", "Edit", "Bash(mkdir *)"],
+    "desktop": ["Bash(xdg-open *)", "Bash(gtk-launch *)",
+                "Bash(plasma-apply-colorscheme *)", "Bash(plasma-apply-wallpaperimage *)"],
+}
+FLOWS = {}
+FLOWS_LOCK = threading.Lock()
+
+
+def tool_rules(groups):
+    allowed = []
+    for g in groups or []:
+        allowed += TOOL_GROUPS.get(g, [])
+    # Ghi file: chỉ tự đồng ý sửa trong thư mục làm việc của agent (acceptEdits)
+    return allowed, ("acceptEdits" if "write" in (groups or []) else "default")
+
+
+def agent_cwd(a):
+    """Thư mục làm việc: luôn nằm trong ~/PentaAI (mặc định ~/PentaAI/Agents/<tên>)."""
+    base = os.path.realpath(PROJECTS)
+    cwd = os.path.realpath(os.path.expanduser(str(a.get("cwd") or "")))
+    if not (cwd == base or cwd.startswith(base + os.sep)):
+        name = "".join(c for c in str(a.get("name") or "agent") if c not in '/\\\0').strip(" .")[:40] or "agent"
+        cwd = os.path.join(AGENTS_DIR, name)
+    os.makedirs(cwd, exist_ok=True)
+    return cwd
+
+
+def persona(a):
+    s = f'Bạn đang làm agent "{a.get("name") or "Agent"}".'
+    if a.get("role"):
+        s += f" Vai trò: {a['role']}."
+    if a.get("instructions"):
+        s += "\nHướng dẫn làm việc:\n" + str(a["instructions"])
+    return s
+
+
+def run_agent(a, prompt, job=None):
+    p = find(str(a.get("provider") or "")) or default_provider()
+    if p and p["kind"] == "api":          # trợ lý dùng API key: không có lệnh trên máy, gọi thẳng API
+        if job and job.stopped:
+            return "(đã dừng)"
+        return run_api(p, prompt, model=str(a.get("model") or ""),
+                       system=persona(a) + "\nTrả lời bằng tiếng Việt trừ khi được yêu cầu khác.")[0]
+    if not p or not binary(p):
+        return "Lỗi: chưa cài trợ lý AI cho agent này (vào Cài đặt PentaAI)."
+    model, cwd = str(a.get("model") or ""), agent_cwd(a)
+    tools = [g for g in (a.get("tools") or []) if g in TOOL_GROUPS]
+    if p["kind"] == "claude":
+        reply, _ = run_claude(p, prompt, model=model, cwd=cwd, effort=str(a.get("effort") or ""),
+                              tools=tools, instructions=persona(a), job=job)
+        return reply
+    full = persona(a) + "\n\n" + prompt
+    if p["kind"] == "agy":
+        return run_agy(p, full, model=model, cwd=cwd, job=job)[0]
+    return run_cli(p, full, model, cwd=cwd, job=job)
+
+
+def flow_prompt(task, step, prev, prev_name, single):
+    if single and not step.get("job"):
+        return task
+    parts = ["Nhiệm vụ chung: " + task]
+    if prev:
+        parts.append(f"Kết quả từ bước trước ({prev_name}):\n{prev}")
+    parts.append("Việc của bạn ở bước này: " + step["job"] if step.get("job")
+                 else "Việc của bạn: làm phần việc theo vai trò của mình, dựa trên kết quả ở trên.")
+    return "\n\n".join(parts)
+
+
+# Flow dạng cây: mỗi bước có id + parent ("" = bước đầu). Loại bước (kind):
+#   agent (mặc định) · approve (người bấm Duyệt/Không duyệt) · choose (người chọn một mục: danh sách do
+#   bước trước đưa ra bằng thẻ [[CHON:…]], hoặc là nhãn các nhánh con) · goto (quay lại một bước trước, tối đa
+#   FLOW_MAX_LOOP vòng) · end (kết thúc kèm lời nhắn). merge=True: bước gộp, chạy SAU khi mọi nhánh
+#   song song của bước cha xong, nhận kết quả của tất cả.
+# Bước có nhiều nhánh con: mode "route" (mặc định) AI chọn 1 nhánh theo nhãn; "all" chạy song song.
+# Bước agent bị lỗi mà có nhánh con nhãn "lỗi" → đi nhánh đó. Flow cũ (không id) = một hàng thẳng.
+ROUTE_RE = re.compile(r"^\W*NH[AÁ]NH\s*:\s*(.+?)\s*$", re.I | re.M)
+FLOW_MAX_LOOP = 3
+FLOW_KINDS = ("agent", "approve", "choose", "goto", "end")
+CHON_RE = re.compile(r"\[\[CHON:(.*?)\]\]", re.S)
+CHON_HINT = ("\n\nNgười dùng sẽ CHỌN MỘT mục từ kết quả của bạn (có thể trên đồng hồ). Dòng CUỐI CÙNG phải đúng dạng:\n"
+             "[[CHON:câu hỏi ngắn|lựa chọn 1 :: ghi chú ngắn|lựa chọn 2 :: ghi chú ngắn]]\n"
+             "Từ 2 đến 12 lựa chọn, mỗi lựa chọn dưới 60 ký tự, ghi chú dưới 40 ký tự (có thể bỏ).")
+
+
+def _fold(t):
+    import unicodedata
+    t = unicodedata.normalize("NFD", str(t)).encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9]+", " ", t.replace("đ", "d").replace("Đ", "D").lower()).strip()
+
+
+def flow_nodes(steps):
+    out, prev = [], ""
+    for i, s in enumerate(steps):
+        sid = str(s.get("id") or "") or f"s{i + 1}"
+        par = str(s.get("parent") or "") if s.get("id") else prev
+        kind = s.get("kind") if s.get("kind") in FLOW_KINDS else "agent"
+        out.append({"id": sid, "parent": par, "label": str(s.get("label") or "").strip(),
+                    "mode": "all" if s.get("mode") == "all" else "route", "kind": kind,
+                    "merge": bool(s.get("merge")), "target": str(s.get("target") or ""),
+                    "agent": s.get("agent") if isinstance(s.get("agent"), dict) else {},
+                    "job": str(s.get("job") or "").strip()})
+        prev = sid
+    ids = {n["id"] for n in out}
+    for n in out:                       # cha không tồn tại → coi như bước đầu
+        if n["parent"] not in ids:
+            n["parent"] = ""
+    return out
+
+
+def parse_choices(text):
+    """[[CHON:câu hỏi|A :: ghi chú|B]] → (câu hỏi, [{title, note}]); không có hoặc dưới 2 mục → ("", [])."""
+    m = CHON_RE.search(text or "")
+    if not m:
+        return "", []
+    q, *items = [" ".join(x.split()) for x in m.group(1).split("|")]
+    out = []
+    for it in items[:30]:
+        title, _, note = it.partition("::")
+        if title.strip():
+            out.append({"title": title.strip()[:70], "note": note.strip()[:80]})
+    return (q[:80], out[:12]) if len(out) > 1 else ("", [])
+
+
+def show_choices(text):
+    """Bản để người đọc: thẻ [[CHON]] thành danh sách gạch đầu dòng."""
+    q, items = parse_choices(text)
+    lines = "\n".join("- " + c["title"] + (f" ({c['note']})" if c["note"] else "") for c in items)
+    return CHON_RE.sub(lambda _: (f"{q}\n{lines}" if items else ""), text or "").strip()
+
+
+def _label(k):
+    return k["label"] or k["agent"].get("name", "") or k["kind"]
+
+
+def pick_branch(reply, kids):
+    """Đọc dòng "NHÁNH: …" AI ghi cuối câu trả lời → nhánh con khớp nhãn (hoặc nhánh "khác")."""
+    found = ROUTE_RE.findall(reply)
+    want = _fold(found[-1]) if found else ""
+    labels = [(k, _fold(_label(k))) for k in kids]
+    if want:
+        for k, lb in labels:
+            if lb and lb == want:
+                return k
+        for k, lb in labels:
+            if lb and (lb in want or want in lb):
+                return k
+    for k, lb in labels:
+        if lb in ("khac", "con lai", "mac dinh"):
+            return k
+    return None
+
+
+def _find_label(kids, names):
+    for k in kids:
+        if _fold(k["label"]) in names:
+            return k
+    return None
+
+
+def flow_worker(fid):
+    st = FLOWS[fid]
+    job, nodes, lock = st["_job"], st["_nodes"], threading.Lock()
+    byid = {n["id"]: n for n in nodes}
+    kids = {}
+    for n in nodes:
+        kids.setdefault(n["parent"], []).append(n)
+    loops = {}
+    single = len(nodes) == 1
+
+    def entry(n, name):
+        sib = [k for k in kids.get(n["parent"], []) if not k["merge"]]
+        out = {"name": name + (f" · nhánh “{n['label']}”" if n["label"] and len(sib) > 1 and not n["merge"] else ""),
+               "job": n["job"], "status": "run", "output": "", "secs": 0, "node": n["id"], "route": "", "kind": n["kind"]}
+        with lock:
+            st["steps"].append(out)
+        return out
+
+    def go_kids(n, ch, reply, name):
+        """Chạy các nhánh con đã chọn; trả kết quả cuối của nhánh (để bước gộp dùng)."""
+        normal = [k for k in ch if not k["merge"]]
+        merges = [k for k in kids.get(n["id"], []) if k["merge"]]
+        if not normal and not merges:
+            return reply
+        if len(normal) <= 1 and not merges:
+            return run_node(normal[0], reply, name) if normal else reply
+        res = {}
+
+        def one(k):
+            res[k["id"]] = run_node(k, reply, name)
+        ts = [threading.Thread(target=one, args=(k,), daemon=True) for k in normal]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        if not merges or job.stopped:
+            return "\n\n".join(v for v in res.values() if v)
+        combined = "\n\n".join(f"### Nhánh “{_label(k)}”\n{res.get(k['id'], '')}" for k in normal)
+        last = combined
+        for m in merges:
+            last = run_node(m, combined, "các nhánh song song")
+        return last
+
+    def run_node(n, prev, prev_name):
+        if job.stopped:
+            return prev
+        ch = kids.get(n["id"], [])
+        normal = [k for k in ch if not k["merge"]]
+        t0 = time.time()
+
+        if n["kind"] == "end":
+            out = entry(n, "■ Kết thúc")
+            out["output"], out["status"] = n["job"] or "Kết thúc.", "done"
+            return prev
+
+        if n["kind"] == "goto":
+            tgt = byid.get(n["target"])
+            out = entry(n, "↩ Quay lại" + (f" “{tgt['agent'].get('name', '')}”" if tgt else ""))
+            if not tgt:
+                out["output"], out["status"] = "Chưa chọn bước để quay lại.", "error"
+                return prev
+            with lock:
+                loops[n["id"]] = loops.get(n["id"], 0) + 1
+                k = loops[n["id"]]
+            if k > FLOW_MAX_LOOP:
+                out["output"], out["status"] = f"Đã làm lại {FLOW_MAX_LOOP} lần, dừng vòng lặp.", "done"
+                return prev
+            out["output"], out["status"] = f"Lần làm lại thứ {k}/{FLOW_MAX_LOOP}.", "done"
+            fb = f"{prev}\n\n(Đây là lần làm lại thứ {k}: sửa theo góp ý ở trên.)"
+            return run_node(tgt, fb, prev_name)
+
+        if n["kind"] == "approve":
+            out = entry(n, "✋ Người duyệt")
+            out["status"], out["output"] = "ask", n["job"] or "Chờ duyệt kết quả ở trên."
+            flow_ask_notify(st, "duyệt", out["output"])
+            ev = threading.Event()
+            with lock:
+                st["_ask"][n["id"]] = {"ev": ev, "ok": None, "note": ""}
+            while not ev.wait(1):
+                if job.stopped:
+                    out["status"] = "stopped"
+                    return prev
+            a = st["_ask"].pop(n["id"])
+            out["secs"] = int(time.time() - t0)
+            note = a["note"].strip()
+            out["output"] = ("✓ Đã duyệt" if a["ok"] else "✕ Không duyệt") + (f": {note}" if note else "")
+            out["status"] = "done"
+            if a["ok"]:
+                k = _find_label(normal, ("duyet", "dong y", "ok", "dat")) or \
+                    next((x for x in normal if _fold(x["label"]) not in ("khong duyet", "tu choi", "chua dat")), None)
+            else:
+                k = _find_label(normal, ("khong duyet", "tu choi", "chua dat"))
+            out["route"] = _label(k) if k and len(normal) > 1 else ""
+            nxt = prev + (f"\n\nGóp ý của người duyệt: {note}" if note else "")
+            return go_kids(n, [k] if k else [], nxt, "Người duyệt")
+
+        if n["kind"] == "choose":
+            q, items = parse_choices(prev)
+            prev = show_choices(prev)
+            if not items:                     # không có danh sách từ bước trước: các nhánh con là lựa chọn
+                items = [{"title": _label(k)[:70], "note": ""} for k in normal if _fold(k["label"]) != "loi"]
+            out = entry(n, "Người chọn")
+            if len(items) < 2:
+                out["output"], out["status"] = "Bước trước không đưa ra danh sách để chọn.", "error"
+                return prev
+            out["status"], out["output"], out["choices"] = "ask", n["job"] or q or "Chọn một mục", items
+            flow_ask_notify(st, "chọn", out["output"])
+            ev = threading.Event()
+            with lock:
+                st["_ask"][n["id"]] = {"ev": ev, "ok": None, "note": "", "count": len(items), "choice": None}
+            while not ev.wait(1):
+                if job.stopped:
+                    out["status"] = "stopped"
+                    return prev
+            a = st["_ask"].pop(n["id"])
+            got = items[a["choice"]]
+            out["secs"], out["output"], out["status"] = int(time.time() - t0), "Đã chọn: " + got["title"], "done"
+            k = _find_label(normal, (_fold(got["title"]),)) or _find_label(normal, ("khac", "con lai", "mac dinh")) \
+                or (normal[0] if len(normal) == 1 else None)
+            out["route"] = _label(k) if k and len(normal) > 1 else ""
+            chosen = got["title"] + (f" ({got['note']})" if got["note"] else "")
+            return go_kids(n, [k] if k else [], (prev + f"\n\nNgười dùng đã chọn: {chosen}").strip(), "Người chọn")
+
+        # ----- bước agent -----
+        name = str(n["agent"].get("name") or "Agent")
+        out = entry(n, name)
+        if not n["agent"]:
+            out["output"], out["status"] = "Bước này chưa chọn agent.", "error"
+            return prev
+        err_k = _find_label(normal, ("loi",))
+        choices = [k for k in normal if k is not err_k]
+        prompt = flow_prompt(st["task"], n, prev, prev_name, single)
+        routing = len(choices) > 1 and n["mode"] != "all"
+        if routing:
+            opts = " | ".join(_label(k) for k in choices)
+            prompt += ("\n\nSau khi làm xong, dòng CUỐI CÙNG của câu trả lời phải đúng dạng:\n"
+                       f"NHÁNH: <một trong: {opts}>\nChọn lựa chọn phù hợp nhất với nội dung.")
+        # Bước chọn đã có sẵn từ 2 nhánh thì tên nhánh là lựa chọn, không cần agent đưa danh sách.
+        if any(k["kind"] == "choose" and len([x for x in kids.get(k["id"], []) if not x["merge"]]) < 2 for k in choices):
+            prompt += CHON_HINT
+        reply = run_agent(n["agent"], prompt, job)
+        out["secs"] = int(time.time() - t0)
+        if job.stopped:
+            out["output"], out["status"] = reply, "stopped"
+            return reply
+        if reply.startswith("Lỗi"):
+            out["output"], out["status"] = reply, "error"
+            if err_k:
+                out["route"] = _label(err_k)
+                return go_kids(n, [err_k], reply, name)
+            return reply
+        nxt = choices
+        if routing:
+            k = pick_branch(reply, choices)
+            reply = ROUTE_RE.sub("", reply).rstrip()
+            if not k:
+                out["output"], out["status"] = reply + "\n\n(Không chọn được nhánh nào: AI không ghi đúng nhãn.)", "error"
+                return reply
+            out["route"], nxt = _label(k), [k]
+        out["output"], out["status"] = show_choices(reply), "done"
+        return go_kids(n, nxt, reply, name)
+
+    for r in [x for x in kids.get("", []) if not x["merge"]][:1]:
+        run_node(r, "", "")
+    st["status"] = "stopped" if job.stopped else "done"
+
+
+def flow_ask_notify(st, what, body):
+    """Báo flow đang chờ người; bấm thông báo thì PentaFlow mở đúng lần chạy đó (đồng hồ, điện thoại cũng trả lời được)."""
+    def work():
+        try:
+            p = subprocess.run(["notify-send", "-a", "PentaFlow", "-i", "penta-flow", "-u", "critical", "-A", "open=Mở để " + what,
+                                f"Flow “{st['name'] or 'Flow'}” chờ anh {what}", body[:300]],
+                               capture_output=True, text=True, timeout=6 * 3600)
+            if p.stdout.strip() == "open":
+                subprocess.Popen(["systemd-run", "--user", "--collect", "--quiet",
+                                  os.path.join(os.path.dirname(os.path.realpath(__file__)), "penta-flow"), "--run", st["id"]],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except (subprocess.SubprocessError, OSError):
+            pass
+    if shutil.which("notify-send"):
+        threading.Thread(target=work, daemon=True).start()
+
+
+def flow_start(req):
+    task = str(req.get("task") or "").strip()
+    steps = [s for s in (req.get("steps") or []) if isinstance(s, dict)
+             and (isinstance(s.get("agent"), dict) or s.get("kind") in FLOW_KINDS[1:])][:30]
+    if not task or not steps:
+        return None
+    fid = uuid.uuid4().hex[:10]
+    with FLOWS_LOCK:
+        if len(FLOWS) > 40:     # bỏ các lần chạy cũ đã xong
+            for k in [k for k, v in FLOWS.items() if v["status"] != "running"][:20]:
+                FLOWS.pop(k, None)
+        FLOWS[fid] = {
+            "id": fid, "name": str(req.get("name") or ""), "task": task, "status": "running",
+            "steps": [], "_nodes": flow_nodes(steps), "_job": Job(), "_ask": {},
+        }
+    threading.Thread(target=flow_worker, args=(fid,), daemon=True).start()
+    return fid
+
+
+def flow_answer(fid, node, ok, note="", choice=None):
+    """Người bấm Duyệt / Không duyệt, hoặc chọn mục thứ `choice`, cho bước đang chờ."""
+    st = FLOWS.get(fid)
+    a = st and st["_ask"].get(node)
+    if not a or a["ev"].is_set():
+        return False
+    if "count" in a:
+        if type(choice) is not int or not 0 <= choice < a["count"]:
+            return False
+        a["choice"] = choice
+    a["ok"], a["note"] = bool(ok), str(note or "")[:2000]
+    a["ev"].set()
+    return True
+
+
+def flow_public(fid):
+    st = FLOWS.get(fid)
+    return {k: v for k, v in st.items() if not k.startswith("_")} if st else None
+
+
+def flow_stop(fid):
+    st = FLOWS.get(fid)
+    if not st:
+        return False
+    st["_job"].stopped = True
+    for proc in list(st["_job"].procs) + ([st["_job"].proc] if st["_job"].proc else []):
+        try:
+            os.killpg(proc.pid, 15)
+        except OSError:
+            pass
+    return True
+
+
+REFINE_SYSTEM = (
+    "Bạn là chuyên gia thiết kế agent AI. Nhiệm vụ: viết lại phần HƯỚNG DẪN (system prompt) cho một agent "
+    "để nó làm việc tốt hơn: nêu rõ mục tiêu, các bước làm, định dạng kết quả, những điều không được làm. "
+    "Viết tiếng Việt, ngắn gọn, dạng gạch đầu dòng, tối đa khoảng 200 chữ. "
+    "CHỈ trả về nội dung hướng dẫn, không lời chào, không giải thích, không bọc trong khối code."
+)
+
+
+def refine_agent(req):
+    a = req.get("agent") or {}
+    prompt = (f"Tên agent: {a.get('name') or '(chưa đặt)'}\n"
+              f"Vai trò: {a.get('role') or '(chưa có)'}\n"
+              f"Hướng dẫn hiện tại:\n{a.get('instructions') or '(trống)'}\n"
+              f"Yêu cầu thêm của người dùng: {req.get('goal') or '(không có)'}\n\n"
+              "Hãy viết lại phần hướng dẫn tốt hơn.")
+    p = find(str(a.get("provider") or ""))
+    if not p or not binary(p):
+        p = default_provider()
+    if not p:
+        return "Lỗi: chưa cài trợ lý AI nào."
+    if p["kind"] == "claude":
+        return run_claude(p, prompt, model=str(a.get("model") or "sonnet"), agent=False, system=REFINE_SYSTEM)[0]
+    if p["kind"] == "agy":
+        return run_agy(p, REFINE_SYSTEM + "\n\n" + prompt)[0]
+    return run_cli(p, REFINE_SYSTEM + "\n\n" + prompt)
+
+
+# ---------- AI thiết kế flow (✨ Nhờ AI tạo flow / ✨ AI thêm bước sau) ----------
+DESIGN_SYSTEM = (
+    "Bạn là kiến trúc sư quy trình AI cho doanh nghiệp Việt Nam. Người dùng không rành kỹ thuật, mô tả công việc "
+    "bằng lời; bạn thiết kế một FLOW gồm các bước, mỗi bước do một agent AI làm. Trả lời bằng MỘT khối ```json duy nhất, "
+    "không viết gì khác.\n"
+    "Lược đồ:\n"
+    '{"name": "tên flow ngắn", "summary": "1-2 câu nói flow làm gì",\n'
+    ' "agents": [{"key": "a1", "name": "tên agent", "role": "vai trò 1 dòng", "instructions": "- gạch đầu dòng, ≤120 chữ",\n'
+    '             "tools": [], "model": "haiku|sonnet|opus", "why": "vì sao chọn model này (≤12 chữ)"}],\n'
+    ' "steps": [{"id": "n1", "parent": "", "label": "", "mode": "route", "kind": "agent", "merge": false,\n'
+    '            "target": "", "agent": "a1 hoặc id agent có sẵn", "job": "việc của bước, 1-2 câu",\n'
+    '            "ideas": ["gợi ý bước có thể thêm sau bước này, ≤8 chữ"]}]}\n'
+    "Quy tắc:\n"
+    "- steps là CÂY: bước đầu parent \"\"; bước khác parent = id bước cha. Tối đa 14 bước.\n"
+    "- Rẽ nhánh: bước cha mode \"route\" có nhiều con, mỗi con có label (vd \"hỏi giá\", \"khiếu nại\", \"khác\"). "
+    "AI ở bước cha sẽ tự chọn nhánh. Nên có nhánh \"khác\" khi phân loại.\n"
+    "- Chạy song song: bước cha mode \"all\" -> mọi con chạy cùng lúc; bước con có merge true để gộp kết quả.\n"
+    "- kind: \"agent\" (AI làm), \"approve\" (người duyệt; con label \"duyệt\" và \"không duyệt\"), "
+    "\"choose\" (người chọn một mục trên đồng hồ hoặc điện thoại: đặt ngay SAU bước agent tìm ra danh sách, job là câu hỏi "
+    "ngắn; bước sau nó nhận mục đã chọn. Nếu các lựa chọn cố định thì cho nó nhiều con, label mỗi con là một lựa chọn), "
+    "\"goto\" (quay lại bước target là tổ tiên, vd sửa lại sau khi không duyệt), \"end\" (kết thúc). "
+    "approve/choose/goto/end không cần agent. goto/end không có con.\n"
+    "- Bước có thể lỗi quan trọng thì thêm con label \"lỗi\".\n"
+    "- Dùng lại agent có sẵn nếu hợp (ghi id của nó), chỉ tạo agent mới khi cần.\n"
+    "- tools chỉ chọn trong: read (đọc tệp), web (tìm web), write (tạo/sửa tệp), desktop (mở app). Ít nhất có thể.\n"
+    "- CHỌN MODEL TIẾT KIỆM: haiku cho việc ngắn/đơn giản (phân loại, trích thông tin, soạn tin ngắn, dịch, kiểm tra); "
+    "sonnet cho viết dài, báo giá, phân tích, tư vấn; opus CHỈ khi suy luận rất khó hoặc tài liệu rất dài.\n"
+    "- ideas: 2-3 gợi ý ngắn cho bước người dùng có thể muốn thêm tiếp (để họ bấm thay vì gõ); goto/end để [].\n"
+    "- Mọi chữ bằng tiếng Việt có dấu."
+)
+
+
+def _design_json(text):
+    m = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.S)
+    raw = m.group(1) if m else text[text.find("{"): text.rfind("}") + 1]
+    return json.loads(raw)
+
+
+def _design_clean(d, cur_steps, known_agents, focus):
+    """Kiểm tra kết quả AI: id duy nhất, cha tồn tại, kind/model/tools hợp lệ, goto trỏ về tổ tiên."""
+    agents, keymap = [], {}
+    for i, a in enumerate(d.get("agents") or []):
+        if not isinstance(a, dict) or not str(a.get("name") or "").strip():
+            continue
+        key = str(a.get("key") or f"a{i + 1}")
+        model = a.get("model") if a.get("model") in ("haiku", "sonnet", "opus") else "sonnet"
+        tools = [t for t in (a.get("tools") or []) if t in TOOL_GROUPS]
+        keymap[key] = True
+        agents.append({"key": key, "name": str(a["name"]).strip()[:60], "role": str(a.get("role") or "")[:160],
+                       "instructions": str(a.get("instructions") or "")[:2000], "tools": tools, "model": model,
+                       "why": str(a.get("why") or "")[:80]})
+    old = {str(s.get("id")) for s in cur_steps if s.get("id")} if focus else set()
+    steps, ids = [], set(old)
+    for i, s in enumerate(d.get("steps") or []):
+        if not isinstance(s, dict):
+            continue
+        sid = str(s.get("id") or f"n{i + 1}")
+        while sid in ids:
+            sid += "x"
+        ids.add(sid)
+        kind = s.get("kind") if s.get("kind") in FLOW_KINDS else "agent"
+        ag = str(s.get("agent") or "")
+        if kind != "agent" or (ag not in keymap and ag not in known_agents):
+            ag = "" if kind != "agent" else (agents[0]["key"] if agents else "")
+        steps.append({"id": sid, "parent": str(s.get("parent") or ""), "label": str(s.get("label") or "")[:40],
+                      "mode": "all" if s.get("mode") == "all" else "route", "kind": kind, "merge": bool(s.get("merge")),
+                      "target": str(s.get("target") or ""), "agent": ag, "job": str(s.get("job") or "")[:600],
+                      "ideas": [str(t)[:60] for t in (s.get("ideas") or []) if str(t).strip()][:3]
+                               if kind in ("agent", "approve", "choose") else []})
+        if len(steps) >= 20:
+            break
+    root = focus or (steps[0]["id"] if steps else "")
+    for n in steps:                      # cha phải là bước có thật (bước cũ hoặc bước mới)
+        if n["parent"] not in ids or n["parent"] == n["id"]:
+            n["parent"] = "" if (not focus and n["id"] == root) else root
+    par = {str(s.get("id")): str(s.get("parent") or "") for s in cur_steps if focus and s.get("id")}
+    par.update({n["id"]: n["parent"] for n in steps})
+    for n in steps:
+        if n["kind"] == "goto":          # target phải là tổ tiên, không thì về bước đầu
+            anc, p = set(), n["parent"]
+            while p and p not in anc:
+                anc.add(p); p = par.get(p, "")
+            if n["target"] not in anc:
+                n["target"] = next((k for k, v in par.items() if not v), "")
+    used = {n["agent"] for n in steps}
+    agents = [a for a in agents if a["key"] in used]
+    return {"name": str(d.get("name") or "")[:80], "summary": str(d.get("summary") or "")[:400],
+            "agents": agents, "steps": steps}
+
+
+def design_flow(req):
+    want = str(req.get("request") or "").strip()
+    if not want:
+        return {"error": "Anh mô tả việc cần làm trước nhé."}
+    cur = req.get("current") or {}
+    cur_steps = [s for s in (cur.get("steps") or []) if isinstance(s, dict)]
+    known = {str(a.get("id")): a for a in (req.get("agents") or []) if isinstance(a, dict) and a.get("id")}
+    focus = str(req.get("focus") or "")
+    if focus and focus not in {str(s.get("id")) for s in cur_steps}:
+        focus = ""
+    lines = [f"- {i}: {a.get('name')} — {a.get('role') or ''} (model {a.get('model') or 'sonnet'})"
+             for i, a in known.items()]
+    prompt = "Agent có sẵn (id: tên — vai trò):\n" + ("\n".join(lines) or "(chưa có)") + "\n\n"
+    if cur_steps:
+        prompt += (f"Flow hiện tại \"{cur.get('name') or ''}\":\n"
+                   + json.dumps(cur_steps, ensure_ascii=False) + "\n\n")
+    if focus:
+        prompt += (f"Người dùng đang đứng ở bước id \"{focus}\". CHỈ trả về các bước MỚI cần thêm ngay sau bước này "
+                   f"(bước mới đầu tiên có parent \"{focus}\"), KHÔNG lặp lại bước cũ. Yêu cầu: {want}")
+    elif cur_steps:
+        prompt += f"Sửa flow trên theo yêu cầu (trả về TOÀN BỘ flow sau khi sửa, giữ id bước cũ nếu còn): {want}"
+    else:
+        prompt += f"Thiết kế flow cho việc sau: {want}"
+    p = default_provider()
+    if not p:
+        return {"error": "Chưa cài trợ lý AI nào."}
+    if p["kind"] == "claude":
+        text = run_claude(p, prompt, model="sonnet", agent=False, system=DESIGN_SYSTEM)[0]
+    elif p["kind"] == "agy":
+        text = run_agy(p, DESIGN_SYSTEM + "\n\n" + prompt)[0]
+    elif p["kind"] == "api":
+        text = run_api(p, prompt, system=DESIGN_SYSTEM)[0]
+    else:
+        text = run_cli(p, DESIGN_SYSTEM + "\n\n" + prompt)
+    try:
+        out = _design_clean(_design_json(text), cur_steps, known, focus)
+    except Exception:
+        return {"error": "AI trả lời không đúng dạng, anh thử nói rõ hơn nhé.", "raw": text[:600]}
+    if not out["steps"]:
+        return {"error": "AI chưa tạo được bước nào, anh thử mô tả cụ thể hơn."}
+    out["focus"] = focus
+    return out
+
+
+# ---------- bật/tắt khung PentaAI (phím Windows) ----------
+# Khung chat chạy thường trực; phím Windows chỉ ẩn/hiện nó (nhanh, giữ đoạn chat đang mở).
+# Khung chờ lệnh bằng long-poll GET /ui/wait?since=N; pentaai-toggle gửi POST /ui/toggle.
+UI = {"seq": 0, "action": "none", "page": "", "prompt": "", "listeners": 0}
+UI_PAGES = ("chat", "search", "projects", "notes", "agents", "apps", "pentaapps", "settings")
+UI_COND = threading.Condition()
+
+
+def ui_wait(since):
+    with UI_COND:
+        if since > UI["seq"]:       # cầu nối vừa khởi động lại (seq về 0): báo số mới để khung đồng bộ lại
+            return {"seq": UI["seq"], "action": "none", "page": ""}
+        if since >= 0:
+            UI["listeners"] += 1
+            try:
+                UI_COND.wait_for(lambda: UI["seq"] > since, timeout=25)
+            finally:
+                UI["listeners"] -= 1
+        fresh = since >= 0 and UI["seq"] > since
+        return {"seq": UI["seq"], "action": UI["action"] if fresh else "none", "page": UI["page"] if fresh else "",
+                "prompt": UI["prompt"] if fresh else ""}
+
+
+def ui_signal(action, page, prompt=""):
+    """prompt: câu điền sẵn vào ô chat (vd Penta Store gửi lỗi cài đặt để hỏi PentaAI); người dùng tự bấm gửi."""
+    with UI_COND:
+        UI["seq"] += 1
+        UI["action"] = action if action in ("toggle", "show", "hide") else "toggle"
+        # "settings/accounts": trang + tab
+        UI["page"] = page if page.split("/")[0] in UI_PAGES and re.fullmatch(r"[a-z]+(/[a-z]+)?", page) else ""
+        UI["prompt"] = prompt[:4000]
+        UI_COND.notify_all()
+        return {"ok": True, "listeners": UI["listeners"]}
+
+
+# ---------- ghi chú (cùng thư mục với PentaKuru) ----------
+NOTE_SKIP = {"DeepTutor", "Office", "Sally", "integrations"}     # thư mục của chương trình, không phải ghi chú
+
+
+def _note_path(folder, nid):
+    """folder có thể là "A/B" như trong PentaKuru; bỏ mọi phần có thể thoát ra ngoài thư mục ghi chú."""
+    parts = [x.strip() for x in re.split(r"[/\\]", str(folder or "")) if x.strip() and not x.strip().startswith(".")]
+    nid = os.path.basename(str(nid or "")).lstrip(".")
+    return os.path.join(NOTES, *(parts[:6] or ["Chung"]), (nid or "note_%d" % time.time_ns()) + ".md")
+
+
+def _write_note(path, body):
+    """Ghi tệp tạm rồi đổi tên: mất điện hay đầy đĩa cũng không còn nửa tệp."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = os.path.join(os.path.dirname(path), ".%s.tmp" % os.path.basename(path))
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="") as f:
+            f.write(body)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def _note_title(body):
+    return next((l.strip("# ").strip() for l in body.splitlines() if l.strip("# ").strip()), "Ghi chú mới")[:80]
+
+
+def list_notes():
+    out = []
+    for d, dirs, files in os.walk(NOTES):
+        top = d == NOTES
+        dirs[:] = [x for x in dirs if not x.startswith(".") and not x.endswith("_files") and not (top and x in NOTE_SKIP)]
+        for f in [] if top else files:
+            if not f.lower().endswith(".md") or f.startswith("."):
+                continue
+            path = os.path.join(d, f)
+            try:
+                with open(path, encoding="utf-8", newline="") as fh:
+                    body = fh.read()
+                mtime = os.stat(path).st_mtime_ns
+            except (OSError, ValueError):
+                continue
+            out.append({"folder": os.path.relpath(d, NOTES), "id": f[:-3], "title": _note_title(body),
+                        "body": body, "mtime": mtime // 10**9, "rev": str(mtime)})
+    return sorted(out, key=lambda n: -int(n["rev"]))
+
+
+def save_note(req):
+    """rev = bản mà khung ghi chú đang sửa. Nơi khác đã sửa sau bản đó thì giữ bản kia thành ghi chú riêng."""
+    path = _note_path(req.get("folder"), req.get("id"))
+    body, kept = str(req.get("body") or ""), False
+    if req.get("rev") and os.path.isfile(path) and str(os.stat(path).st_mtime_ns) != str(req["rev"]):
+        with open(path, encoding="utf-8", newline="") as f:
+            theirs = f.read()
+        if theirs.strip() and theirs != body:
+            _write_note(_note_path(req.get("folder"), "note_%d_khac" % time.time_ns()), theirs)
+            kept = True
+    _write_note(path, body)
+    meta = path[:-3] + ".meta.json"
+    if not os.path.exists(meta):
+        with open(meta, "w") as f:
+            json.dump({"icon": "file", "ai_shared": False, "task_card_id": None,
+                       "ai_summary": "", "summary_source": ""}, f)
+    return {"ok": True, "folder": os.path.relpath(os.path.dirname(path), NOTES), "id": os.path.basename(path)[:-3],
+            "rev": str(os.stat(path).st_mtime_ns), "kept": kept}
+
+
+def delete_note(req):
+    if not req.get("id"):
+        return {"ok": False}
+    path = _note_path(req.get("folder"), req.get("id"))
+    for f in (path, path[:-3] + ".meta.json"):
+        if os.path.isfile(f):
+            os.remove(f)
+    return {"ok": True}
+
+
+# ---------- ứng dụng ----------
+def list_apps():
+    dirs = [os.path.join(HOME, ".local/share/applications"), "/usr/share/applications",
+            "/var/lib/flatpak/exports/share/applications",
+            os.path.join(HOME, ".local/share/flatpak/exports/share/applications")]
+    seen, out = set(), []
+    for d in dirs:
+        for f in sorted(glob.glob(os.path.join(d, "*.desktop"))):
+            did = os.path.basename(f)
+            if did in seen:
+                continue
+            seen.add(did)
+            cp = configparser.RawConfigParser(strict=False, interpolation=None)
+            cp.optionxform = str
+            try:
+                cp.read(f, encoding="utf-8")
+                e = cp["Desktop Entry"]
+            except Exception:
+                continue
+            if e.get("Type") != "Application" or e.get("NoDisplay") == "true" or e.get("Hidden") == "true":
+                continue
+            if e.get("OnlyShowIn") and "KDE" not in e.get("OnlyShowIn"):
+                continue
+            name = e.get("Name[vi]") or e.get("Name", did)
+            # App Penta: tên/mã bắt đầu bằng "penta", hoặc .desktop có X-PentaApp=true → trang PentaApp
+            penta = (did.lower().startswith("penta") or name.lower().startswith("penta")
+                     or e.get("X-PentaApp", "").lower() == "true")
+            out.append({"id": did[:-8], "name": name,
+                        "icon": e.get("Icon", "application-x-executable"),
+                        "comment": e.get("Comment[vi]") or e.get("Comment", ""), "penta": penta})
+    return sorted(out + penta_systems.apps(), key=lambda a: a["name"].lower())
+
+
+def list_cwd_files(q, cwd):
+    """Tệp trong thư mục làm việc khớp tên (cho gõ @ ở ô chat). q rỗng → các mục ở cấp đầu."""
+    root = safe_cwd(cwd)
+    ql, out = q.lower().strip(), []
+    skip = {"node_modules", "__pycache__", "build", "dist", "venv"}
+    for dp, dn, fn in os.walk(root):
+        dn[:] = sorted(d for d in dn if not d.startswith(".") and d not in skip)
+        depth = 0 if dp == root else os.path.relpath(dp, root).count(os.sep) + 1
+        for name in dn + sorted(f for f in fn if not f.startswith(".")):
+            if ql and ql not in name.lower():
+                continue
+            full = os.path.join(dp, name)
+            out.append({"path": full, "name": name, "rel": os.path.relpath(full, root), "dir": os.path.isdir(full)})
+            if len(out) >= 30:
+                return out
+        if not ql or depth >= 4:      # q rỗng: chỉ cấp đầu; có q: tìm sâu tối đa 5 cấp
+            dn[:] = []
+    return out
+
+
+def search_files(q):
+    if not q.strip():
+        return []
+    try:
+        r = subprocess.run(["baloosearch6", "-l", "40", q], capture_output=True, text=True, timeout=10)
+        paths = [l for l in r.stdout.splitlines() if l.startswith("/")]
+    except Exception:
+        paths = []
+    if not paths:   # Baloo chưa có chỉ mục: tìm theo tên trong vài thư mục chính
+        ql = q.lower()
+        for root in ("Desktop", "Documents", "Downloads", "Tài liệu", "Tải về", "Ảnh", "PentaAI"):
+            for dp, dn, fn in os.walk(os.path.join(HOME, root)):
+                dn[:] = [d for d in dn if not d.startswith(".")]
+                paths += [os.path.join(dp, f) for f in fn if ql in f.lower()]
+                if len(paths) >= 40:
+                    break
+    return [{"path": p, "name": os.path.basename(p), "dir": os.path.dirname(p)} for p in paths[:40]]
+
+
+# ---------- kiểu OpenAI cho PentaKuru ----------
+def openai_models():
+    data = []
+    for p in load_providers():
+        if p.get("kind") == "api":
+            data += [{"id": f"{p['id']}:{m}", "object": "model", "owned_by": p["name"]} for m in p.get("models") or []]
+            continue
+        if not binary(p):
+            continue
+        if p["kind"] == "claude":
+            data += [{"id": m, "object": "model", "owned_by": "claude-code"} for m in p.get("models") or CLAUDE_MODELS]
+        else:
+            data.append({"id": p["id"], "object": "model", "owned_by": p["name"]})
+    return {"object": "list", "data": data}
+
+
+def content_text(c):
+    if isinstance(c, str):
+        return c
+    if isinstance(c, list):
+        return "\n".join(x.get("text", "") for x in c if isinstance(x, dict))
+    return ""
+
+
+def openai_chat(req):
+    msgs = req.get("messages") or []
+    system = "\n".join(content_text(m.get("content")) for m in msgs if m.get("role") == "system").strip()
+    turns = [m for m in msgs if m.get("role") != "system"]
+    if len(turns) == 1:
+        prompt = content_text(turns[0].get("content"))
+    else:
+        prompt = "\n\n".join(("Người dùng: " if m.get("role") == "user" else "Trợ lý: ")
+                             + content_text(m.get("content")) for m in turns) + "\n\nTrợ lý:"
+    model = str(req.get("model") or "")
+    # "nguồn:model" -> trợ lý dùng API key (giữ nguyên cả cuộc hội thoại)
+    if ":" in model and (ap := find(model.split(":", 1)[0])) and ap.get("kind") == "api":
+        clean = [{"role": m.get("role"), "content": content_text(m.get("content"))} for m in msgs
+                 if m.get("role") in ("system", "user", "assistant")]
+        try:
+            return api_chat(ap["base"], key_get(ap["id"]), model.split(":", 1)[1], clean), model
+        except (RuntimeError, ValueError) as e:
+            return f"Lỗi {ap['name']}: {e}", model
+    # model là id của một nguồn CLI -> dùng nguồn đó; còn lại dùng Claude Code với model ấy
+    p = find(model) if find(model) and find(model)["kind"] != "claude" else None
+    full = (system + "\n\n" + prompt) if system else prompt
+    if p and p["kind"] == "agy":
+        text, _ = run_agy(p, full)
+    elif p:
+        text = run_cli(p, full)
+    else:
+        p = find("claude") if find("claude") and binary(find("claude")) else default_provider()
+        if not p:
+            text = "Chưa có AI CLI nào được cài trên máy."
+        elif p["kind"] == "claude":
+            text, _ = run_claude(p, prompt, model=model, agent=False, system=system or None)
+        elif p["kind"] == "agy":
+            text, _ = run_agy(p, full)
+        else:
+            text = run_cli(p, full)
+    return text, model or "claude-code"
+
+
+class H(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def _send(self, code, obj):
+        body = json.dumps(obj, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _host_ok(self):
+        h = (self.headers.get("Host") or "").rsplit(":", 1)[0]
+        return h in ("127.0.0.1", "localhost", "[::1]")
+
+    def _body(self):
+        n = int(self.headers.get("Content-Length", 0) or 0)
+        return json.loads(self.rfile.read(n) or b"{}")
+
+    def do_GET(self):
+        if not self._host_ok():
+            return self._send(403, {"error": "host"})
+        if self.path == "/ping":
+            return self._send(200, {"ok": True})
+        if self.path == "/providers":
+            out = []
+            for p in load_providers():
+                q = dict(p)
+                q.update(status(p))
+                if p["kind"] == "claude":
+                    q["default_name"] = claude_default_name()
+                out.append(q)
+            return self._send(200, {"providers": out})
+        if self.path == "/tailscale":
+            return self._send(200, tailscale_state())
+        if self.path == "/accounts":
+            return self._send(200, accounts())
+        if self.path == "/personal":
+            d = personal_load()
+            return self._send(200, {"system": d["system"], "profile": d["profile"], "auto": d["auto"],
+                                    "limit": d["limit"], "pending": len(d["pending"]), "every": LEARN_EVERY,
+                                    "updated": d["updated"], "turns": d.get("turns", 0),
+                                    "learning": _learning["on"], "error": _learning["error"],
+                                    "full": d.get("full", True), "mode": default_mode()})
+        if self.path.rstrip("/") == "/v1/models":
+            return self._send(200, openai_models())
+        if self.path == "/notes":
+            return self._send(200, {"notes": list_notes()})
+        if self.path == "/apps":
+            return self._send(200, {"apps": list_apps()})
+        if self.path == "/systems":
+            return self._send(200, {"systems": penta_systems.list_systems()})
+        if self.path.startswith("/ui/wait"):
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                since = int(q.get("since", ["-1"])[0])
+            except ValueError:
+                since = -1
+            return self._send(200, ui_wait(since))
+        if self.path.startswith("/chat/poll"):
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                since = int(q.get("since", ["0"])[0])
+            except ValueError:
+                since = 0
+            st = chat_poll(q.get("id", [""])[0], since)
+            return self._send(200 if st else 404, st or {"error": "không có"})
+        if self.path.startswith("/flow/status"):
+            fid = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("id", [""])[0]
+            st = flow_public(fid)
+            return self._send(200 if st else 404, st or {"error": "không có"})
+        if self.path.startswith("/files"):
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            q, cwd = qs.get("q", [""])[0], qs.get("cwd", [""])[0]
+            return self._send(200, {"files": list_cwd_files(q, cwd) if cwd else search_files(q)})
+        self._send(404, {"error": "not found"})
+
+    def do_POST(self):
+        if not self._host_ok() or not (self.headers.get("X-PentaOS") or self.headers.get("Authorization")):
+            return self._send(403, {"error": "forbidden"})
+        try:
+            req = self._body()
+        except ValueError:
+            return self._send(400, {"error": "JSON sai"})
+
+        if self.path == "/ask":
+            if not str(req.get("prompt", "")).strip():
+                return self._send(400, {"error": "prompt rỗng"})
+            return self._send(200, ask(req))
+
+        if self.path == "/providers":
+            return self._send(200, {"providers": save_providers(req.get("providers") or [])})
+        if self.path == "/personal":
+            with PERSONAL_LOCK:
+                d = personal_load()
+                if "limit" in req:
+                    try:
+                        d["limit"] = max(300, min(4000, int(req["limit"])))
+                    except (TypeError, ValueError):
+                        pass
+                if "system" in req:
+                    d["system"] = str(req["system"])[:4000]
+                if "profile" in req:
+                    d["profile"] = clip_profile(str(req["profile"]), d["limit"])
+                if "auto" in req:
+                    d["auto"] = bool(req["auto"])
+                if "full" in req:
+                    d["full"] = bool(req["full"])
+                    d["mode"] = "full" if d["full"] else "safe"
+                if req.get("mode") in CHAT_MODES:
+                    d["mode"] = req["mode"]
+                    d["full"] = req["mode"] == "full"
+                d["profile"] = clip_profile(d["profile"], d["limit"])
+                personal_save(d)
+            return self._send(200, {"ok": True})
+        if self.path == "/personal/learn":
+            return self._send(200, {"started": personal_learn_async(find(str(req.get("provider") or "")))})
+        if self.path == "/personal/clear":
+            with PERSONAL_LOCK:
+                d = personal_load()
+                d["profile"], d["pending"], d["updated"] = "", [], 0
+                personal_save(d)
+            return self._send(200, {"ok": True})
+        if self.path == "/providers/key":
+            pid = str(req.get("id") or "")
+            p = find(pid)
+            if not p or p.get("kind") != "api":
+                return self._send(404, {"error": "không có trợ lý này"})
+            return self._send(200, {"stored": key_set(pid, str(req.get("key") or ""), p["name"])})
+        if self.path in ("/providers/models", "/providers/test"):
+            # key: lấy từ ô đang nhập, để trống thì dùng key đã lưu của trợ lý đó
+            base = str(req.get("base") or "").strip()
+            key = str(req.get("key") or "").strip() or key_get(str(req.get("id") or ""))
+            try:
+                if self.path == "/providers/models":
+                    return self._send(200, {"models": api_models(base, key)})
+                model = str(req.get("model") or "").strip()
+                if not model:
+                    return self._send(200, {"error": "Chọn ít nhất một model để kiểm tra"})
+                t = time.time()
+                reply = api_chat(base, key, model, [{"role": "user", "content": "Trả lời đúng một chữ: OK"}], timeout=60)
+                return self._send(200, {"ok": True, "reply": reply[:80], "secs": round(time.time() - t, 1)})
+            except (RuntimeError, ValueError) as e:
+                return self._send(200, {"error": str(e)})
+
+        if self.path == "/ui/toggle":
+            return self._send(200, ui_signal(str(req.get("action") or "toggle"), str(req.get("page") or ""),
+                                             str(req.get("prompt") or "")))
+        if self.path == "/flow/start":
+            fid = flow_start(req)
+            return self._send(200 if fid else 400, {"id": fid} if fid else {"error": "thiếu việc hoặc agent"})
+        if self.path == "/flow/stop":
+            return self._send(200, {"ok": flow_stop(str(req.get("id") or ""))})
+        if self.path == "/flow/answer":
+            return self._send(200, {"ok": flow_answer(str(req.get("id") or ""), str(req.get("node") or ""),
+                                                      req.get("ok"), req.get("note") or "", req.get("choice"))})
+        if self.path == "/agent/refine":
+            return self._send(200, {"text": refine_agent(req)})
+        if self.path == "/chat/start":
+            return self._send(200, chat_start(req))
+        if self.path == "/chat/stop":
+            return self._send(200, {"ok": chat_stop(str(req.get("id") or ""))})
+        if self.path == "/flow/design":
+            return self._send(200, design_flow(req))
+
+        if self.path == "/notes":
+            return self._send(200, save_note(req))
+        if self.path == "/notes/delete":
+            return self._send(200, delete_note(req))
+
+        if self.path == "/systems":
+            return self._send(200, penta_systems.switch(str(req.get("id")), str(req.get("op"))))
+        if self.path == "/launch":
+            aid = os.path.basename(str(req.get("id") or ""))
+            if aid.startswith("frappe:"):
+                return self._send(200, penta_systems.open_app(aid))
+            subprocess.Popen(["setsid", "-f", "gtk-launch", aid], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return self._send(200, {"ok": True})
+        if self.path == "/read":     # đọc file văn bản đính kèm (cho PentaKuru / CLI không tự đọc file)
+            out = []
+            for path in (req.get("paths") or [])[:10]:
+                path = os.path.realpath(str(path))
+                try:
+                    with open(path, "rb") as f:
+                        raw = f.read(60000)
+                    text = raw.decode("utf-8")
+                    out.append({"path": path, "text": text, "ok": True})
+                except (OSError, UnicodeDecodeError):
+                    out.append({"path": path, "text": "", "ok": False})
+            return self._send(200, {"files": out})
+        if self.path == "/open":     # mở file đính kèm / kết quả tìm kiếm
+            path = os.path.realpath(str(req.get("path") or ""))
+            if os.path.exists(path):
+                subprocess.Popen(["setsid", "-f", "xdg-open", path], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return self._send(200, {"ok": os.path.exists(path)})
+
+        if self.path == "/project":
+            name = "".join(c for c in str(req.get("name") or "") if c not in '/\\\0').strip(" .")[:60]
+            if not name:
+                return self._send(400, {"error": "tên dự án rỗng"})
+            path = os.path.join(PROJECTS, name)
+            os.makedirs(path, exist_ok=True)
+            return self._send(200, {"ok": True, "path": path})
+
+        if self.path == "/tailscale/run":
+            return self._send(200, tailscale_run(str(req.get("action") or "")))
+        if self.path == "/accounts/run":
+            c = ACCT_CMDS.get(str(req.get("id") or ""))
+            if not c:
+                return self._send(400, {"error": "không có lệnh này"})
+            _acct_cache["t"] = 0
+            in_terminal(c[0], c[1], c[2])
+            return self._send(200, {"ok": True})
+        if self.path == "/accounts/git":
+            if not shutil.which("git"):
+                return self._send(400, {"error": "chưa cài git"})
+            for k in ("name", "email"):
+                v = str(req.get(k) or "").strip()[:120]
+                if v:
+                    subprocess.run(["git", "config", "--global", "user." + k, v], timeout=10)
+            return self._send(200, accounts(True))
+        if self.path in ("/login", "/install"):
+            p = find(str(req.get("id") or ""))
+            what = "login" if self.path == "/login" else "install"
+            if not p or not p.get(what):
+                return self._send(400, {"error": "nguồn này không có lệnh " + what})
+            title = ("Đăng nhập " if what == "login" else "Cài đặt ") + p["name"]
+            hint = p.get("login_hint", "") if what == "login" else ""
+            script = ('export PATH="$HOME/.local/bin:$PATH"; echo "== ' + title + ' =="; '
+                      + ('echo "' + hint + '"; ' if hint else "") + 'echo "$ ' + p[what].replace('"', '\\"') + '"; echo; '
+                      + p[what] + '; echo; read -rp "Xong. Nhấn Enter để đóng, rồi quay lại PentaAI..."')
+            subprocess.Popen(["setsid", "-f", "konsole", "--hide-menubar", "-p", "tabtitle=" + title,
+                              "-e", "bash", "-lc", script],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return self._send(200, {"ok": True})
+
+        if self.path.rstrip("/") == "/v1/chat/completions":
+            text, model = openai_chat(req)
+            cid, now = "chatcmpl-" + uuid.uuid4().hex[:12], int(time.time())
+            if req.get("stream"):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                for delta, fin in (({"role": "assistant", "content": text}, None), ({}, "stop")):
+                    chunk = {"id": cid, "object": "chat.completion.chunk", "created": now, "model": model,
+                             "choices": [{"index": 0, "delta": delta, "finish_reason": fin}]}
+                    self.wfile.write(b"data: " + json.dumps(chunk, ensure_ascii=False).encode() + b"\n\n")
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+                self.close_connection = True
+                return
+            return self._send(200, {
+                "id": cid, "object": "chat.completion", "created": now, "model": model,
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": text},
+                             "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}})
+
+        self._send(404, {"error": "not found"})
+
+    def log_message(self, fmt, *a):
+        if os.environ.get("PENTAAI_BRIDGE_DEBUG"):
+            super().log_message(fmt, *a)
+
+
+# ---------- theo dõi kích thước khối 3D của PentaKuru -> script KWin pentaos-placement ----------
+def watch_model_size():
+    ron = os.path.join(HOME, ".local/share/penteye/app.ron")
+    last, mtime = None, 0
+    while True:
+        try:
+            m = os.path.getmtime(ron)
+            if m != mtime:
+                mtime = m
+                txt = open(ron, encoding="utf-8").read()
+                size = re.search(r"[(,]size:([0-9.]+)", txt)
+                icons = re.search(r"dock_icons:\[([^\]]*)\]", txt)
+                cur = (size.group(1) if size else "0.55",
+                       str(len([x for x in icons.group(1).split(",") if x.strip()]) if icons else 0))
+                if cur != last:
+                    last = cur
+                    for key, val in (("ModelSize", cur[0]), ("DockIcons", cur[1])):
+                        subprocess.run(["kwriteconfig6", "--file", "kwinrc", "--group", "Script-pentaos-placement",
+                                        "--key", key, val], timeout=10)
+                    subprocess.run(["qdbus6", "org.kde.KWin", "/KWin", "reconfigure"], timeout=10,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
+        time.sleep(4)
+
+
+if __name__ == "__main__":
+    _models_load()
+    threading.Thread(target=watch_model_size, daemon=True).start()
+    threading.Thread(target=watch_models, daemon=True).start()
+    ThreadingHTTPServer((HOST, PORT), H).serve_forever()

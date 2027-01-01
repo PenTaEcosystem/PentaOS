@@ -1,0 +1,12 @@
+{
+  "KPlugin": {
+    "Id": "org.pentaos.splash",
+    "Name": "PentaOS",
+    "Description": "PentaOS splash",
+    "Authors": [{ "Name": "PentaOS" }],
+    "License": "GPL-2.0+",
+    "Version": "1.0"
+  },
+  "KPackageStructure": "Plasma/LookAndFeel",
+  "X-Plasma-APIVersion": "2"
+}

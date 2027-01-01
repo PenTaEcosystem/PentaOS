@@ -1,0 +1,337 @@
+diff --git a/src/main.rs b/src/main.rs
+index 3afa6d2..d4f187a 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -13,6 +13,8 @@ mod integrations_panel;
+ mod layout;
+ mod mcp_media;
+ mod motion;
++#[cfg(target_os = "linux")]
++mod mpv_player;
+ mod music_commands;
+ mod note_memory;
+ mod notes;
+@@ -205,6 +207,7 @@ struct PentaKuru {
+     ai_attached_files: Vec<PathBuf>,
+     ai_job: Option<system::Job<Result<String, String>>>,
+     ai_models_job: Option<system::Job<Result<Vec<String>, String>>>,
++    ai_test_job: Option<system::Job<Result<String, String>>>,
+     ai_status: Option<String>,
+     last_scanned_key: String,
+     show_api_key: bool,
+@@ -339,7 +342,11 @@ impl PentaKuru {
+             prefs.watch_control_key = watch_control::pairing_key().unwrap_or_default();
+         }
+         let server_handle = if !smoke_test {
+-            Some(server::start_server(prefs.ai.clone(), system::data_dir()))
++            Some(server::start_server(
++                prefs.ai.clone(),
++                system::data_dir(),
++                Some(hotkeys.remote()),
++            ))
+         } else {
+             None
+         };
+@@ -402,6 +409,7 @@ impl PentaKuru {
+             ai_attached_files: Vec::new(),
+             ai_job: None,
+             ai_models_job: None,
++            ai_test_job: None,
+             ai_status: None,
+             last_scanned_key,
+             show_api_key: false,
+@@ -877,6 +885,30 @@ Một giao diện đơn giản để tập trung vào điều anh đang làm."
+         self.ai_models_job = Some(system::Job::spawn(ctx, move || ai::list_models(&settings)));
+     }
+ 
++    /// Gửi một câu ngắn tới nhà cung cấp đang chọn để kiểm tra key, URL và mô hình.
++    fn trigger_test_ai(&mut self, ctx: &egui::Context) {
++        if self.ai_test_job.is_some() {
++            return;
++        }
++        let settings = self.prefs.ai.clone();
++        self.ai_status = Some("Đang kiểm tra kết nối…".into());
++        self.ai_test_job = Some(system::Job::spawn(ctx, move || {
++            let t = Instant::now();
++            let msg = ai::Message {
++                role: ai::Role::User,
++                text: "ping".into(),
++                images: Vec::new(),
++            };
++            let reply = ai::chat(&settings, "Trả lời đúng một chữ: OK", &[msg])?;
++            let reply: String = reply.trim().chars().take(60).collect();
++            Ok(format!(
++                "✓ Kết nối OK ({:.1}s, {}): {reply}",
++                t.elapsed().as_secs_f32(),
++                settings.model()
++            ))
++        }));
++    }
++
+     fn pause_reminders_for_chat(&mut self) {
+         self.reminders_paused_by_chat = true;
+         self.reminder_job = None;
+@@ -1329,9 +1361,9 @@ Một giao diện đơn giản để tập trung vào điều anh đang làm."
+                             save |= self.ai_connection_settings_ui(ui);
+                             ui.add_space(6.0);
+ 
+-                            // 1. Khởi động cùng Windows
++                            // 1. Khởi động cùng hệ điều hành
+                             ui.group(|ui| {
+-                                ui.label(egui::RichText::new("Khởi động cùng Windows").strong());
++                                ui.label(egui::RichText::new(if cfg!(windows) { "Khởi động cùng Windows" } else { "Khởi động cùng PentaOS" }).strong());
+                                 if ui.checkbox(&mut self.prefs.utilities.enable_autostart, "Tự mở PentaKuru khi đăng nhập").changed() {
+                                     let _ = system::set_autostart(self.prefs.utilities.enable_autostart);
+                                     save = true;
+@@ -2711,6 +2743,13 @@ impl eframe::App for PentaKuru {
+             }
+         }
+ 
++        if let Some(res) = system::take(&mut self.ai_test_job) {
++            self.ai_status = Some(match res {
++                Ok(ok) => ok,
++                Err(e) => format!("✗ Lỗi kết nối: {e}"),
++            });
++        }
++
+         if let Some(res) = system::take(&mut self.ai_models_job) {
+             match res {
+                 Ok(models) => {
+@@ -2938,7 +2977,7 @@ impl eframe::App for PentaKuru {
+             };
+             let rect = ui.max_rect();
+             let active_dock_count = self.visible_icons().len();
+-            let layout = layout::Layout::new(rect, active_dock_count);
++            let layout = layout::Layout::new(rect, active_dock_count, self.prefs.size);
+             let unit = layout.unit;
+             let center = layout.center;
+             let scale = 24.0 * self.prefs.size * unit;
+@@ -3178,7 +3217,7 @@ impl eframe::App for PentaKuru {
+             self.auxiliary_windows(&ctx, frame);
+ 
+             let is_processing =
+-                self.spell_job.is_some() || self.ai_job.is_some() || self.ai_models_job.is_some();
++                self.spell_job.is_some() || self.ai_job.is_some() || self.ai_models_job.is_some() || self.ai_test_job.is_some();
+             let status_display = if is_processing {
+                 let dots_count = ((ctx.input(|i| i.time) * 3.0) as usize % 3) + 1;
+                 let dots = ".".repeat(dots_count);
+@@ -4240,6 +4279,7 @@ mod tests {
+             port: 0,
+             notifications: vec![],
+             control,
++            actions: None,
+         }));
+         app.server_handle = Some(server::ServerHandle {
+             state: state.clone(),
+diff --git a/src/office_panel.rs b/src/office_panel.rs
+index 3b063a2..be4317b 100644
+--- a/src/office_panel.rs
++++ b/src/office_panel.rs
+@@ -165,7 +165,7 @@ impl PentaKuru {
+                 .with_has_shadow(false)
+                 .with_inner_size([400.0, height])
+                 .with_min_inner_size([340.0, 64.0])
+-                .with_resizable(false)
++                .with_resizable(cfg!(target_os = "linux")) // Wayland: resizable=false khóa cứng kích thước lúc mở
+                 .with_always_on_top(),
+             |ui, _| {
+                 crate::system::apply_flat_window("PentaKuru · Office");
+diff --git a/src/panels.rs b/src/panels.rs
+index b90dcf8..5be1a6e 100644
+--- a/src/panels.rs
++++ b/src/panels.rs
+@@ -90,7 +90,7 @@ impl PentaKuru {
+                     .with_title("PentaKuru · Tìm kiếm")
+                     .with_position(position)
+                     .with_inner_size([540.0, height])
+-                    .with_resizable(false)
++                    .with_resizable(cfg!(target_os = "linux")) // Wayland: resizable=false khóa cứng kích thước lúc mở
+                     .with_decorations(false)
+                     .with_transparent(true)
+                     .with_has_shadow(false)
+@@ -134,7 +134,7 @@ impl PentaKuru {
+                     .with_title("PentaKuru · AI")
+                     .with_position(position)
+                     .with_inner_size([width, height])
+-                    .with_resizable(false)
++                    .with_resizable(cfg!(target_os = "linux")) // Wayland: resizable=false khóa cứng kích thước lúc mở
+                     .with_decorations(false)
+                     .with_transparent(true)
+                     .with_has_shadow(false)
+@@ -173,7 +173,7 @@ impl PentaKuru {
+                     .with_title("PentaKuru · Trả lời AI")
+                     .with_position([bubble_x, bubble_y])
+                     .with_inner_size([bubble_w, bubble_h])
+-                    .with_resizable(false)
++                    .with_resizable(cfg!(target_os = "linux")) // Wayland: resizable=false khóa cứng kích thước lúc mở
+                     .with_decorations(false)
+                     .with_transparent(true)
+                     .with_has_shadow(false)
+@@ -256,7 +256,9 @@ impl PentaKuru {
+                 .with_position(pos)
+                 .with_inner_size([w, h])
+                 .with_min_inner_size([MINI_DISC_SIZE, MINI_DISC_SIZE])
+-                .with_resizable(false)
++                // Wayland pins a non-resizable window to its first size, so the card could not
++                // shrink to the disc (or grow back) there.
++                .with_resizable(cfg!(target_os = "linux"))
+                 .with_decorations(false)
+                 .with_transparent(true)
+                 .with_has_shadow(false)
+@@ -453,9 +455,9 @@ impl PentaKuru {
+             .unwrap_or_else(|| "Đĩa nhạc PentaKuru (Bấm để mở)".into());
+         let resp = resp.on_hover_text(tip);
+ 
+-        let outer_compact = ctx
+-            .input(|i| i.viewport().outer_rect)
+-            .is_some_and(|r| r.width() <= 80.0);
++        // The window has really shrunk to the disc. Measured from the drawable area: Wayland
++        // never reports a window's outer rect, so `outer_rect` would keep this false there.
++        let outer_compact = ctx.viewport_rect().width() <= 80.0;
+         let pointer_entered = ctx.input(|i| {
+             i.pointer.delta() != Vec2::ZERO
+                 || i.events
+diff --git a/src/sally/launcher.rs b/src/sally/launcher.rs
+index 20c4955..4d43664 100644
+--- a/src/sally/launcher.rs
++++ b/src/sally/launcher.rs
+@@ -1,5 +1,5 @@
+ //! Hosts the original Sally frontend and services in PentaKuru's executable.
+-#[cfg(all(windows, feature = "sally-full"))]
++#[cfg(all(any(windows, target_os = "linux"), feature = "sally-full"))]
+ mod host {
+     use sally_source::embedded::{Command, Options};
+     use std::sync::{
+@@ -82,6 +82,10 @@ mod host {
+         height: f64,
+         script: String,
+     ) -> Result<(), String> {
++        #[cfg(target_os = "linux")]
++        if let Some(missing) = missing_media_plugins() {
++            return Err(missing);
++        }
+         ensure_host("", "Tiếng Việt")?;
+         send(Command::OpenWeb {
+             label,
+@@ -92,6 +96,44 @@ mod host {
+             script,
+         })
+     }
++    /// WebKitGTK phát video/nhạc bằng GStreamer. Thiếu autoaudiosink (gst-plugins-good) thì tiến trình
++    /// web bị abort khi trang có video/âm thanh, rồi treo vài phút trong lúc hệ thống ghi core dump.
++    /// Kiểm tra trước để báo lỗi rõ ràng thay vì treo.
++    #[cfg(target_os = "linux")]
++    fn missing_media_plugins() -> Option<String> {
++        let dirs: Vec<std::path::PathBuf> = std::env::var_os("GST_PLUGIN_SYSTEM_PATH_1_0")
++            .map(|v| std::env::split_paths(&v).collect())
++            .unwrap_or_else(|| {
++                ["/usr/lib/gstreamer-1.0", "/usr/lib64/gstreamer-1.0", "/usr/lib/x86_64-linux-gnu/gstreamer-1.0"]
++                    .iter()
++                    .map(std::path::PathBuf::from)
++                    .collect()
++            });
++        let dirs: Vec<_> = dirs.into_iter().filter(|d| d.is_dir()).collect();
++        if dirs.is_empty() {
++            return None; // không biết GStreamer nằm đâu (Flatpak...): không chặn
++        }
++        let has = |lib: &str| dirs.iter().any(|d| d.join(lib).exists());
++        let missing: Vec<&str> = [
++            ("libgstautodetect.so", "gst-plugins-good"),
++            ("libgstisomp4.so", "gst-plugins-good"),
++            ("libgstopus.so", "gst-plugins-base"),
++        ]
++        .iter()
++        .filter(|(lib, _)| !has(lib))
++        .map(|(_, pkg)| *pkg)
++        .collect();
++        if missing.is_empty() {
++            return None;
++        }
++        let mut pkgs = missing;
++        pkgs.dedup();
++        Some(format!(
++            "Thiếu bộ phát video/nhạc ({}). Mở Terminal và chạy: sudo pacman -S --needed gst-plugins-base gst-plugins-good",
++            pkgs.join(", ")
++        ))
++    }
++
+     pub fn close_web(label: &'static str) -> Result<(), String> {
+         if HOST
+             .get()
+@@ -154,7 +196,12 @@ mod host {
+                         break value;
+                     }
+                     if std::time::Instant::now() > deadline {
+-                        return Err("Music chưa tải được trang web/search trong 45 giây.".into());
++                        return Err(format!(
++                            "Music chưa tải được trang web/search trong 45 giây.{}",
++                            take_error()
++                                .map(|e| format!(" Lỗi host: {e}"))
++                                .unwrap_or_default()
++                        ));
+                     }
+                     std::thread::sleep(std::time::Duration::from_millis(500));
+                 };
+@@ -176,18 +223,24 @@ mod host {
+                     crate::integrations::clip_script(),
+                 )?;
+                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
++                let mut last_clip: serde_json::Value;
+                 let clip = loop {
+                     let (tx, rx) = mpsc::channel();
+                     send(Command::ProbeWeb{label:"penta-clip",script:"({origin:location.origin,web:document.documentElement.dataset.pentakuruWeb==='true',width:innerWidth,document_width:document.documentElement.scrollWidth,ready:document.readyState==='complete',search:!!document.querySelector('input[name=\"q\"]')})".into(),reply:tx})?;
+-                    if let Ok(Ok(value)) = rx.recv_timeout(std::time::Duration::from_secs(4))
+-                        && value["ready"] == true
+-                        && value["web"] == true
+-                        && value["origin"] == "https://clip.pentasys.id.vn"
+-                    {
+-                        break value;
++                    match rx.recv_timeout(std::time::Duration::from_secs(4)) {
++                        Ok(Ok(value))
++                            if value["ready"] == true
++                                && value["web"] == true
++                                && value["origin"] == "https://clip.pentasys.id.vn" =>
++                        {
++                            break value;
++                        }
++                        Ok(Ok(value)) => last_clip = value,
++                        Ok(Err(error)) => last_clip = error.into(),
++                        Err(error) => last_clip = error.to_string().into(),
+                     }
+                     if std::time::Instant::now() > deadline {
+-                        return Err("Clip chưa tải được.".into());
++                        return Err(format!("Clip chưa tải được. Trạng thái cuối: {last_clip}"));
+                     }
+                     std::thread::sleep(std::time::Duration::from_millis(500));
+                 };
+@@ -331,7 +384,7 @@ mod host {
+     }
+ }
+ 
+-#[cfg(not(all(windows, feature = "sally-full")))]
++#[cfg(not(all(any(windows, target_os = "linux"), feature = "sally-full")))]
+ mod host {
+     pub fn probe_web(_: &'static str, _: String) -> Result<serde_json::Value, String> {
+         Err("Điều khiển Music cần bản Windows có WebView2/sally-full.".into())
+diff --git a/src/settings.rs b/src/settings.rs
+index 4d9693c..f8f1753 100644
+--- a/src/settings.rs
++++ b/src/settings.rs
+@@ -178,9 +178,15 @@ impl PentaKuru {
+                         egui::Button::new("Tải danh sách mô hình")).clicked() {
+                         self.trigger_fetch_models(ui.ctx());
+                     }
+-                    if self.ai_models_job.is_some() {
++                    if ui.add_enabled(self.ai_test_job.is_none(), egui::Button::new("Kiểm tra kết nối"))
++                        .on_hover_text("Gửi một câu ngắn bằng key và mô hình đang nhập")
++                        .clicked()
++                    {
++                        self.trigger_test_ai(ui.ctx());
++                    }
++                    if self.ai_models_job.is_some() || self.ai_test_job.is_some() {
+                         ui.spinner();
+-                        ui.weak("Đang tải…");
++                        ui.weak("Đang chạy…");
+                     }
+                 });
+                 if !self.prefs.ai.models.is_empty() {

@@ -1,0 +1,19 @@
+# Riêng của máy phát triển, không công khai
+backup/
+patches/backup-*/
+watch/common/may-tinh.js
+xem-thu/
+watch/xem-thu/
+*.bak
+*.bak-*
+*.bak.*
+*.keystore
+*.pass
+.env
+
+# File dựng ra
+__pycache__/
+node_modules/
+watch/dist/
+phone/*/build/
+studio/penta-webview

@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""PentaOS: phần quản trị của màn hình thiết lập lần đầu.
+
+Chỉ chạy khi còn /etc/penta/lan-dau (tên tài khoản nằm trong đó, mật khẩu đang bị khóa).
+Nghe 127.0.0.1:3907, mọi yêu cầu phải có mã trong /run/penta-bo-cai/ma như bộ cài.
+  GET  /mui-gio
+  POST /xong {ngonNgu: "vi"|"en", ten, tenMay, matKhau, muiGio}
+Giao diện không gọi được trong 3 phút thì chuyển sang bản hỏi bằng chữ (penta-lan-dau).
+"""
+import hmac
+import json
+import os
+import pwd
+import re
+import secrets
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+CONG = 3907
+RUN = "/run/penta-bo-cai"
+CO = "/etc/penta/lan-dau"
+TU_VAO = "/etc/plasmalogin.conf.d/penta-lan-dau.conf"
+PHIEN = "/usr/share/wayland-sessions/penta-lan-dau.desktop"          # chỉ có mặt khi đang thiết lập, để màn hình đăng nhập không liệt kê
+TEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}")
+TEN_MAY = re.compile(r"[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+MAT_KHAU = re.compile(r"[ -~]{8,128}")
+NGON_NGU = {"vi": ("vi_VN", ""), "en": ("en_US.UTF-8", "en_US")}          # LANG, thứ tự ngôn ngữ của KDE
+MUC_LC = ("ADDRESS", "IDENTIFICATION", "MEASUREMENT", "MONETARY", "NAME", "NUMERIC", "PAPER", "TELEPHONE", "TIME")
+khoa = threading.Lock()
+da_goi = threading.Event()
+
+
+def chay(*lenh, **kw):
+    return subprocess.run(lenh, capture_output=True, text=True, **kw)
+
+
+def mui_gio():
+    return chay("timedatectl", "list-timezones").stdout.split()
+
+
+def ghi(tep, noi_dung, chu=None):
+    os.makedirs(os.path.dirname(tep), exist_ok=True)
+    with open(tep + ".moi", "w") as f:
+        f.write(noi_dung)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tep + ".moi", 0o644)
+    if chu:
+        os.chown(tep + ".moi", chu.pw_uid, chu.pw_gid)
+    os.replace(tep + ".moi", tep)
+
+
+def dat_ngon_ngu(ma, chu):
+    lang, kde = NGON_NGU[ma]
+    ghi("/etc/locale.conf", f"LANG={lang}\n" + "".join(f"LC_{m}={lang}\n" for m in MUC_LC))
+    ghi(f"{chu.pw_dir}/.config/plasma-localerc", f"[Formats]\nLANG={lang}\n" + (f"\n[Translations]\nLANGUAGE={kde}\n" if kde else ""), chu)
+    if ma == "vi":
+        return
+    # thư mục đang mang tên tiếng Việt và còn trống: đổi sang tên của ngôn ngữ vừa chọn
+    def cac_thu_muc():
+        try:
+            d = open(f"{chu.pw_dir}/.config/user-dirs.dirs").read()
+        except OSError:
+            return set()
+        return {t for t in re.findall(r'^XDG_\w+_DIR="\$HOME/(.+)"$', d, re.M)}
+    cu = cac_thu_muc()
+    chay("runuser", "-u", chu.pw_name, "--", "env", f"HOME={chu.pw_dir}", f"LANG={lang}", f"LC_ALL={lang}", "xdg-user-dirs-update", "--force")
+    for t in cu - cac_thu_muc():
+        try:
+            os.rmdir(os.path.join(chu.pw_dir, t))
+        except OSError:
+            pass
+
+
+def thiet_lap(y):
+    """Trả về câu báo lỗi, rỗng là xong. Đặt mật khẩu sau cùng: lỗi giữa chừng thì lần mở sau vẫn hỏi lại."""
+    vi = y.get("ngonNgu") != "en"
+    def cau(v, e):
+        return v if vi else e
+    if y.get("ngonNgu") not in NGON_NGU:
+        return "Chưa chọn ngôn ngữ."
+    if not TEN.fullmatch(str(y.get("ten", ""))):
+        return cau("Tên chỉ dùng chữ không dấu, số và dấu cách.", "The name can only use unaccented letters, numbers and spaces.")
+    if not TEN_MAY.fullmatch(str(y.get("tenMay", ""))):
+        return cau("Tên máy chỉ dùng chữ không dấu, số và dấu gạch nối.", "The computer name can only use letters, numbers and hyphens.")
+    if not MAT_KHAU.fullmatch(str(y.get("matKhau", ""))):
+        return cau("Mật khẩu cần ít nhất 8 ký tự, không dấu.", "The password needs at least 8 unaccented characters.")
+    if y.get("muiGio") not in mui_gio():
+        return cau("Không có múi giờ này.", "Unknown time zone.")
+    chu = pwd.getpwnam(TAI_KHOAN)
+    hong = cau("Chưa thiết lập được, hãy thử lại. ", "Setup failed, please try again. ")
+    try:
+        dat_ngon_ngu(y["ngonNgu"], chu)
+        for lenh in (["timedatectl", "set-timezone", y["muiGio"]], ["hostnamectl", "set-hostname", y["tenMay"]], ["usermod", "-c", y["ten"], TAI_KHOAN]):
+            if (r := chay(*lenh)).returncode:
+                return hong + r.stderr.strip()
+        hosts = re.sub(r"(?m)^127\.0\.1\.1\s.*\n?", "", open("/etc/hosts").read()).rstrip("\n")
+        ghi("/etc/hosts", f"{hosts}\n127.0.1.1  {y['tenMay']}\n")
+        r = chay("chpasswd", input=f"{TAI_KHOAN}:{y['matKhau']}\n")
+        if r.returncode or not chay("passwd", "-S", TAI_KHOAN).stdout.startswith(f"{TAI_KHOAN} P"):
+            return hong + r.stderr.strip()
+        for t in (TU_VAO, PHIEN, CO):
+            if os.path.exists(t):
+                os.remove(t)
+        os.sync()
+    except OSError as e:
+        return hong + str(e)
+    return ""
+
+
+def ve_dang_nhap():
+    time.sleep(3)          # kịp đọc dòng "Xong rồi"
+    chay("systemctl", "--no-block", "restart", "plasmalogin.service")
+    os._exit(0)
+
+
+def canh_giao_dien():
+    if not da_goi.wait(180):
+        print("giao diện không hiện, chuyển sang bản hỏi bằng chữ", flush=True)
+        if os.path.exists(TU_VAO):
+            os.remove(TU_VAO)
+        chay("systemctl", "stop", "plasmalogin.service")
+        chay("systemctl", "--no-block", "start", "penta-lan-dau-chu.service")
+        os._exit(0)
+
+
+class May(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def tra(self, ma, du_lieu):
+        than = json.dumps(du_lieu, ensure_ascii=False).encode()
+        self.send_response(ma)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(than)))
+        self.end_headers()
+        self.wfile.write(than)
+
+    def duoc_phep(self):
+        dung = (self.headers.get("Host") == f"127.0.0.1:{CONG}" and not self.headers.get("Origin")
+                and hmac.compare_digest(self.headers.get("X-Penta-Ma", "").encode(), MA.encode()))
+        if dung:
+            da_goi.set()
+        else:
+            self.tra(403, {"loi": "Không được phép"})
+        return dung
+
+    def do_GET(self):
+        if self.duoc_phep():
+            self.tra(200, mui_gio()) if self.path == "/mui-gio" else self.tra(404, {"loi": "Không có"})
+
+    def do_POST(self):
+        if not self.duoc_phep():
+            return
+        try:
+            y = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 10000)))
+            assert isinstance(y, dict) and self.path == "/xong"
+        except (ValueError, AssertionError):
+            return self.tra(400, {"loi": "Yêu cầu không hợp lệ"})
+        with khoa:
+            if not os.path.exists(CO):
+                return self.tra(409, {"loi": "Máy đã thiết lập xong"})
+            loi = thiet_lap(y)
+        if loi:
+            return self.tra(400, {"loi": loi})
+        self.tra(200, {"ok": True})
+        threading.Thread(target=ve_dang_nhap).start()
+
+
+if __name__ == "__main__":
+    TAI_KHOAN = open(CO).read().split()[0]
+    if sys.argv[1:] == ["--tu-vao"]:
+        # chạy xong hẳn trước màn hình đăng nhập: mở thẳng phần thiết lập, không hỏi mật khẩu; thiết lập xong thì xóa
+        ghi(TU_VAO, f"[Autologin]\nUser={TAI_KHOAN}\nSession=penta-lan-dau.desktop\nRelogin=true\n")
+        ghi(PHIEN, open(os.path.join(os.path.dirname(os.path.realpath(__file__)), "penta-lan-dau.desktop")).read())
+        sys.exit()
+    nguoi = pwd.getpwnam(TAI_KHOAN)
+    MA = secrets.token_hex(24)
+    os.makedirs(RUN, mode=0o755, exist_ok=True)
+    fd = os.open(f"{RUN}/ma", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.write(fd, MA.encode())
+    os.fchown(fd, nguoi.pw_uid, nguoi.pw_gid)
+    os.close(fd)
+    may = ThreadingHTTPServer(("127.0.0.1", CONG), May)
+    threading.Thread(target=canh_giao_dien, daemon=True).start()
+    may.serve_forever()

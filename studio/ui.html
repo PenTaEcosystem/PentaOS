@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>PentaStudio</title>
+<style>
+  :root { --bg:#0b0d10; --panel:#15181d; --line:#2a3039; --text:#e9edf2; --muted:#8a94a3; --accent:#a855f7; --ok:#4ade80; --err:#e5534b; }
+  * { box-sizing:border-box; }
+  body { margin:0; height:100vh; display:grid; grid-template-columns:240px 1fr 320px; background:var(--bg); color:var(--text);
+         font:14px system-ui, sans-serif; overflow:hidden; }
+  aside, section { padding:18px; overflow:auto; }
+  aside { border-right:1px solid var(--line); }
+  section.side { border-left:1px solid var(--line); display:flex; flex-direction:column; gap:14px; }
+  h1 { margin:0 0 16px; font-size:17px; font-weight:600; display:flex; align-items:center; gap:10px; }
+  h2 { margin:0; font-size:12px; font-weight:500; color:var(--muted); text-transform:uppercase; letter-spacing:.08em; }
+  .app { padding:10px 12px; border-radius:12px; cursor:pointer; margin-bottom:6px; border:1px solid transparent; }
+  .app:hover { background:var(--panel); }
+  .app.on { background:var(--panel); border-color:var(--line); }
+  .app small { display:block; color:var(--muted); margin-top:2px; }
+  button { font:inherit; color:var(--text); background:var(--panel); border:1px solid var(--line); border-radius:20px;
+           padding:9px 16px; cursor:pointer; }
+  button:hover { border-color:#3a4250; }
+  button.main { background:var(--text); color:var(--bg); border-color:var(--text); font-weight:600; }
+  button:disabled { opacity:.5; cursor:default; }
+  input, textarea, select { font:inherit; color:var(--text); background:var(--panel); border:1px solid var(--line); border-radius:12px;
+          padding:9px 12px; width:100%; outline:none; }
+  textarea { resize:vertical; min-height:70px; }
+  input:focus, textarea:focus { border-color:var(--accent); }
+  main { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; padding:18px; }
+  .seg { display:flex; background:var(--panel); border:1px solid var(--line); border-radius:20px; padding:3px; }
+  .seg span { padding:6px 14px; border-radius:16px; color:var(--muted); cursor:pointer; font-size:13px; }
+  .seg span.on { background:var(--line); color:var(--text); }
+  .phone { width:360px; height:min(760px, calc(100vh - 110px)); border:10px solid #1c2027; border-radius:38px; background:#000;
+           position:relative; overflow:hidden; box-shadow:0 0 0 1px var(--line), 0 20px 60px #0008; }
+  .phone .bar { height:26px; display:flex; justify-content:space-between; align-items:center; padding:0 18px;
+                font-size:11px; color:#cfd5dd; background:#0b0d10; }
+  .phone .cam { position:absolute; top:7px; left:50%; width:10px; height:10px; margin-left:-5px; border-radius:50%; background:#1c2027; }
+  .phone iframe { width:100%; height:calc(100% - 26px); border:0; background:#fff; display:block; }
+  .phone .msg { position:absolute; inset:26px 0 0; display:flex; flex-direction:column; align-items:center; justify-content:center;
+                text-align:center; gap:10px; padding:30px; color:var(--muted); background:var(--bg); }
+  .flow { display:flex; gap:6px; align-items:center; color:var(--muted); font-size:12px; }
+  .flow b { color:var(--text); font-weight:500; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:14px; display:flex; flex-direction:column; gap:10px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; }
+  .log { white-space:pre-wrap; font:12px ui-monospace, monospace; color:var(--muted); max-height:200px; overflow:auto; }
+  .log.ok { color:var(--ok); } .log.err { color:var(--err); }
+  .dot { width:8px; height:8px; border-radius:50%; background:var(--err); display:inline-block; }
+  .dot.on { background:var(--ok); }
+  .muted { color:var(--muted); font-size:13px; }
+  .hide { display:none !important; }
+  dialog { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:18px; padding:20px; width:340px; }
+  dialog::backdrop { background:#0009; }
+  dialog form { display:flex; flex-direction:column; gap:10px; }
+</style>
+</head>
+<body>
+
+<aside>
+  <h1><svg width="22" height="22" viewBox="0 0 100 100"><polygon points="50,8 90,37 75,84 25,84 10,37" fill="none" stroke="#e9edf2" stroke-width="7" stroke-linejoin="round"/></svg>PentaStudio</h1>
+  <div id="list"></div>
+  <button style="width:100%;margin-top:8px" onclick="dlgNew.showModal()">+ App mới</button>
+</aside>
+
+<main>
+  <div class="seg">
+    <span id="tPreview" class="on" onclick="mode('preview')">Xem thử (web)</span>
+    <span id="tApk" onclick="mode('apk')">Sau deploy (APK)</span>
+  </div>
+  <div class="phone">
+    <div class="cam"></div>
+    <div class="bar"><span id="clock"></span><span>PentaOS</span></div>
+    <iframe id="frame"></iframe>
+    <div class="msg hide" id="msg"></div>
+  </div>
+</main>
+
+<section class="side">
+  <div>
+    <h2>App</h2>
+    <div style="font-size:18px;margin-top:6px" id="title">—</div>
+    <div class="muted" id="meta"></div>
+  </div>
+  <div class="flow"><b>Viết</b> → <b>Xem thử</b> → <b>Deploy</b> → APK → <b>điện thoại</b></div>
+
+  <div class="card">
+    <div class="row" style="align-items:center;justify-content:space-between">
+      <span><span class="dot" id="pdot"></span> <span id="pname">Chưa thấy điện thoại</span></span>
+    </div>
+    <div class="row">
+      <button class="main" id="bDeploy" onclick="deploy()">Deploy lên điện thoại</button>
+      <button onclick="build()" id="bBuild">Chỉ đóng APK</button>
+    </div>
+    <div class="row">
+      <button onclick="reload()">Tải lại xem thử</button>
+      <button onclick="post('/api/folder',{name:cur})">Mở thư mục</button>
+      <button onclick="askRemove()" id="bRemove" style="color:var(--err)">Xóa app</button>
+    </div>
+    <div class="log" id="log"></div>
+  </div>
+
+  <div class="card">
+    <h2>Nhờ PentaAI sửa</h2>
+    <textarea id="ask" placeholder="VD: thêm nút đếm ngược 5 phút, nền tím"></textarea>
+    <button onclick="askAi()">Gửi PentaAI</button>
+    <div class="muted">PentaAI sửa file, khung điện thoại tự tải lại khi file đổi.</div>
+  </div>
+</section>
+
+<dialog id="dlgNew">
+  <form method="dialog" onsubmit="createApp(event)">
+    <h2>App mới</h2>
+    <input id="nLabel" placeholder="Tên hiển thị, VD: Chấm công" required>
+    <input id="nName" placeholder="Mã app (chữ thường, không dấu), VD: chamcong">
+    <select id="nKind"><option value="web">Web (HTML/JS) — xem thử được ngay</option>
+      <option value="kotlin">Kotlin (Android gốc)</option><option value="java">Java (Android gốc)</option></select>
+    <div class="row"><button class="main" type="submit">Tạo</button><button type="button" onclick="dlgNew.close()">Thôi</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlgRm">
+  <form method="dialog" onsubmit="removeApp(event)">
+    <h2>Xóa app</h2>
+    <div id="rmName" style="font-size:16px"></div>
+    <label><input type="checkbox" id="rmPhone" checked style="width:auto"> Gỡ khỏi điện thoại</label>
+    <label><input type="checkbox" id="rmFiles" checked style="width:auto"> Xóa thư mục mã nguồn (vào Thùng rác, lấy lại được)</label>
+    <div class="row"><button class="main" type="submit" style="background:var(--err);border-color:var(--err);color:#fff">Xóa</button>
+      <button type="button" onclick="dlgRm.close()">Thôi</button></div>
+  </form>
+</dialog>
+
+<script>
+let APPS = [], cur = localStorage.cur || "", view = "preview", last = 0;
+const $ = id => document.getElementById(id);
+
+async function get(u) { return (await fetch(u)).json(); }
+async function post(u, b) {
+  return (await fetch(u, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) })).json();
+}
+function fold(s) { return s.normalize("NFD").replace(/\p{M}/gu, "").replace(/đ/g, "d").replace(/Đ/g, "d").toLowerCase().replace(/[^a-z0-9]/g, ""); }
+function log(t, cls) { $("log").textContent = t; $("log").className = "log " + (cls || ""); }
+
+async function load() {
+  const d = await get("/api/apps");
+  APPS = d.apps;
+  $("pdot").className = "dot" + (d.phone ? " on" : "");
+  $("pname").textContent = d.phone ? "Điện thoại: " + d.phone : "Chưa thấy điện thoại (cắm cáp USB)";
+  if (!APPS.find(a => a.name === cur)) cur = APPS.length ? APPS[0].name : "";
+  $("list").innerHTML = APPS.map(a =>
+    `<div class="app ${a.name === cur ? "on" : ""}" onclick="pick('${a.name}')">${esc(a.label)}<small>${a.kind === "web" ? "Web" : "Android gốc"} · v${a.version}</small></div>`
+  ).join("") || `<div class="muted">Chưa có app. Bấm “+ App mới”.</div>`;
+  show();
+}
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]); }
+function app() { return APPS.find(a => a.name === cur); }
+function pick(n) { cur = localStorage.cur = n; last = 0; log(""); load(); }
+function mode(m) { view = m; $("tPreview").className = m === "preview" ? "on" : ""; $("tApk").className = m === "apk" ? "on" : ""; show(); }
+
+function show() {
+  const a = app();
+  $("title").textContent = a ? a.label : "—";
+  $("meta").textContent = a ? `${a.kind === "web" ? "Web" : "Android gốc"} · v${a.version} · ${a.dir}` : "";
+  ["bDeploy", "bBuild", "bRemove"].forEach(b => $(b).disabled = !a);
+  let msg = "";
+  if (!a) msg = "Chưa chọn app.";
+  else if (view === "apk") msg = a.apk
+      ? `<b style="color:var(--text)">APK đã đóng</b><div>${esc(a.apk)}</div><div>Bấm “Deploy lên điện thoại” để cài; app hiện ở tab <b style="color:var(--text)">PentaApp</b> trên điện thoại.</div>`
+      : "Chưa có APK. Bấm “Chỉ đóng APK” hoặc “Deploy”.";
+  else if (a.kind !== "web") msg = "App Android gốc (Kotlin/Java) không xem thử trên web được.<br>Bấm Deploy để chạy thật trên điện thoại.";
+  $("msg").innerHTML = msg;
+  $("msg").classList.toggle("hide", !msg);
+  const src = !msg && a ? `/p/${a.name}/index.html` : "about:blank";
+  if ($("frame").dataset.src !== src) { $("frame").dataset.src = src; $("frame").src = src; }
+}
+function reload() { if ($("frame").dataset.src !== "about:blank") $("frame").src = $("frame").dataset.src + "?t=" + Date.now(); }
+
+async function run(path, label) {
+  const a = app(); if (!a) return;
+  ["bDeploy", "bBuild"].forEach(b => $(b).disabled = true);
+  log(label + "…");
+  try {
+    const r = await post(path, { name: a.name });
+    log(r.msg || (r.ok ? "Xong" : "Lỗi"), r.ok ? "ok" : "err");
+  } catch (e) { log("Lỗi: " + e, "err"); }
+  await load();
+}
+function deploy() { run("/api/deploy", "Đang đóng APK và cài lên điện thoại"); }
+function build() { run("/api/build", "Đang đóng APK"); }
+
+function askRemove() {
+  const a = app(); if (!a) return;
+  $("rmName").textContent = a.label;
+  dlgRm.showModal();
+}
+async function removeApp(e) {
+  e.preventDefault();
+  const a = app(); dlgRm.close(); if (!a) return;
+  const phone = $("rmPhone").checked, files = $("rmFiles").checked;
+  if (!phone && !files) return;
+  log("Đang xóa " + a.label + "…");
+  const r = await post("/api/remove", { name: a.name, phone, files });
+  log(r.msg, r.ok ? "ok" : "err");
+  if (files && r.ok) { cur = localStorage.cur = ""; }
+  load();
+}
+
+async function askAi() {
+  const t = $("ask").value.trim(); if (!t || !cur) return;
+  const r = await post("/api/ai", { name: cur, prompt: t });
+  if (r.ok) $("ask").value = ""; else log(r.msg, "err");
+}
+
+async function createApp(e) {
+  e.preventDefault();
+  const label = $("nLabel").value.trim(), name = fold($("nName").value.trim() || label);
+  const r = await post("/api/new", { name, label, kind: $("nKind").value });
+  dlgNew.close();
+  if (r.ok) { cur = localStorage.cur = name; mode("preview"); } else log(r.msg, "err");
+  load();
+}
+
+// tự tải lại khung xem thử khi file app đổi (AI hoặc anh sửa)
+setInterval(async () => {
+  if (!cur || view !== "preview") return;
+  try { const m = (await get("/api/mtime/" + cur)).m; if (last && m !== last) reload(); last = m; } catch (e) {}
+}, 1500);
+setInterval(load, 8000);
+setInterval(() => $("clock").textContent = new Date().toTimeString().slice(0, 5), 1000);
+load();
+</script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=PentaKuru · Tìm kiếm
+Exec=/home/pentaos/.local/bin/pentakuru-action search
+Icon=/home/pentaos/.local/opt/pentakuru/pentakuru-icon.png
+NoDisplay=true
+X-KDE-Shortcuts=Alt+S

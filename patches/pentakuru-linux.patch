@@ -1,0 +1,1038 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 5fa88a0..b506e18 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -4884,6 +4884,7 @@ dependencies = [
+  "cpal",
+  "env_logger",
+  "futures-util",
++ "javascriptcore-rs",
+  "log",
+  "objc2 0.6.4",
+  "objc2-core-audio",
+@@ -4902,6 +4903,7 @@ dependencies = [
+  "tokio",
+  "tokio-tungstenite",
+  "wasapi",
++ "webkit2gtk",
+  "webview2-com",
+  "windows 0.61.3",
+ ]
+diff --git a/Cargo.toml b/Cargo.toml
+index cde6736..f194893 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -36,8 +36,11 @@ futures-util = "0.3"
+ base64 = "0.22"
+ getrandom = "=0.3.4"
+ 
+-[target.'cfg(target_os = "windows")'.dependencies]
++[target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
++# Embedded Sally / web integration host (Tauri: WebView2 on Windows, WebKitGTK on Linux).
+ sally-source = { package = "sally", path = "vendor/Sally/src-tauri", optional = true, features = ["embedded", "custom-protocol"] }
++
++[target.'cfg(target_os = "windows")'.dependencies]
+ raw-window-handle = "0.6"
+ windows-sys = { version = "0.61", features = [
+     "Win32_Foundation",
+diff --git a/src/hotkeys.rs b/src/hotkeys.rs
+index 2936f39..0df0816 100644
+--- a/src/hotkeys.rs
++++ b/src/hotkeys.rs
+@@ -25,6 +25,19 @@ impl Action {
+         Action::Translate,
+     ];
+ 
++    /// Name used by `POST /api/action` (Linux/macOS desktop shortcuts).
++    pub fn from_slug(slug: &str) -> Option<Self> {
++        Some(match slug {
++            "fix_text" | "spell" => Action::FixText,
++            "settings" => Action::Settings,
++            "search" => Action::Search,
++            "notes" => Action::Notes,
++            "ai" => Action::Ai,
++            "translate" => Action::Translate,
++            _ => return None,
++        })
++    }
++
+     pub fn label(self) -> &'static str {
+         match self {
+             Action::FixText => "Sửa chính tả đoạn đã tô đen",
+@@ -292,22 +305,40 @@ pub fn vk(key: Key) -> Option<u16> {
+     })
+ }
+ 
+-#[cfg_attr(
+-    not(target_os = "windows"),
+-    expect(
+-        dead_code,
+-        reason = "Only the Win32 global hotkey backend produces these shared UI events"
+-    )
+-)]
+ pub enum HotkeyEvent {
+     Pressed(Action, isize),
+     /// Registration result per action (`Err` holds a readable reason).
++    #[cfg_attr(
++        not(target_os = "windows"),
++        expect(
++            dead_code,
++            reason = "Only the Win32 global hotkey backend reports registration"
++        )
++    )]
+     Status(Vec<(Action, Result<(), String>)>),
+ }
+ 
++/// Fires shortcut actions from outside the UI thread. On Linux/macOS there is
++/// no global hotkey backend, so the desktop's own shortcut system (e.g. KDE
++/// global shortcuts on Wayland) calls `POST /api/action`, which lands here.
++#[derive(Clone)]
++pub struct RemoteTrigger {
++    events: Sender<HotkeyEvent>,
++    ctx: egui::Context,
++}
++
++impl RemoteTrigger {
++    pub fn fire(&self, action: Action) -> bool {
++        let sent = self.events.send(HotkeyEvent::Pressed(action, 0)).is_ok();
++        self.ctx.request_repaint();
++        sent
++    }
++}
++
+ pub struct HotkeyService {
+     commands: Sender<Vec<(Action, Binding)>>,
+     events: Receiver<HotkeyEvent>,
++    remote: RemoteTrigger,
+     #[cfg(target_os = "windows")]
+     thread_id: std::sync::Arc<std::sync::atomic::AtomicU32>,
+ }
+@@ -319,6 +350,10 @@ impl HotkeyService {
+     pub fn start(ctx: egui::Context) -> Self {
+         let (commands, command_rx) = channel();
+         let (event_tx, events) = channel();
++        let remote = RemoteTrigger {
++            events: event_tx.clone(),
++            ctx: ctx.clone(),
++        };
+         #[cfg(target_os = "windows")]
+         {
+             let (ready_tx, ready_rx) = channel();
+@@ -329,13 +364,18 @@ impl HotkeyService {
+             Self {
+                 commands,
+                 events,
++                remote,
+                 thread_id,
+             }
+         }
+         #[cfg(not(target_os = "windows"))]
+         {
+             let _ = (ctx, command_rx, event_tx);
+-            Self { commands, events }
++            Self {
++                commands,
++                events,
++                remote,
++            }
+         }
+     }
+ 
+@@ -347,6 +387,10 @@ impl HotkeyService {
+         windows::wake(&self.thread_id);
+     }
+ 
++    pub fn remote(&self) -> RemoteTrigger {
++        self.remote.clone()
++    }
++
+     pub fn poll(&self) -> Vec<HotkeyEvent> {
+         self.events.try_iter().collect()
+     }
+diff --git a/src/integrations.rs b/src/integrations.rs
+index ffd18bb..0ffcbcc 100644
+--- a/src/integrations.rs
++++ b/src/integrations.rs
+@@ -126,7 +126,8 @@ pub fn clip_open_pip(video_id: &str, title: &str) -> Result<(), String> {
+     let window_title = if title.trim().is_empty() {
+         "PentaKuru · Clip PiP".to_owned()
+     } else {
+-        format!("PentaKuru · {}", title.trim())
++        // Fixed prefix lets window managers recognise the PiP (e.g. pin it next to the disc).
++        format!("PentaKuru · Video · {}", title.trim())
+     };
+     crate::sally::launcher::open_web(
+         "penta-clip",
+diff --git a/src/layout.rs b/src/layout.rs
+index 8bfdd92..49459dc 100644
+--- a/src/layout.rs
++++ b/src/layout.rs
+@@ -6,8 +6,20 @@ pub struct Layout {
+     pub toolbar: Rect,
+ }
+ 
++/// Farthest a projected vertex of the dodecahedron reaches from the centre, per unit of
++/// `24 * size` scale (vertex radius √3 with the camera's perspective at z = 5.8).
++const MODEL_REACH: f32 = 1.82;
++/// Space for the glowing edge strokes around the model.
++const STROKE_MARGIN: f32 = 5.0;
++const TOOLBAR_GAP: f32 = 6.0;
++const TOOLBAR_HEIGHT: f32 = 36.0;
++/// Lowest toolbar centre, sized for the largest model (size 1.08).
++const TOOLBAR_MAX_Y: f32 = 155.0;
++
+ impl Layout {
+-    pub fn new(rect: Rect, active_dock_count: usize) -> Self {
++    /// `model_size` is the "Kích thước khối 3D" preference: the dock row sits just under
++    /// the model instead of leaving the empty band a small model would otherwise leave.
++    pub fn new(rect: Rect, active_dock_count: usize, model_size: f32) -> Self {
+         let unit = (rect.width() / 160.0).min(rect.height() / 190.0).max(0.01);
+         let origin = rect.center() - Vec2::new(80.0, 95.0) * unit;
+         let toolbar = if active_dock_count == 0 {
+@@ -20,9 +32,11 @@ impl Layout {
+                 4 => 148.0,
+                 n => (n as f32 * 36.0 + 4.0).min(150.0),
+             } * unit;
++            let reach = MODEL_REACH * 24.0 * model_size.clamp(0.0, 1.08) + STROKE_MARGIN;
++            let y = (70.0 + reach + TOOLBAR_GAP + TOOLBAR_HEIGHT / 2.0).min(TOOLBAR_MAX_Y);
+             Rect::from_center_size(
+-                origin + Vec2::new(80.0, 155.0) * unit,
+-                Vec2::new(width, 36.0 * unit),
++                origin + Vec2::new(80.0, y) * unit,
++                Vec2::new(width, TOOLBAR_HEIGHT * unit),
+             )
+         };
+         Self {
+@@ -49,10 +63,10 @@ mod tests {
+             [150.0, 700.0],
+         ] {
+             let rect = Rect::from_min_size(Pos2::ZERO, Vec2::from(size));
+-            let layout = Layout::new(rect, 3);
++            let layout = Layout::new(rect, 3, 1.08);
+             assert!(rect.contains_rect(layout.toolbar.expand(4.0 * layout.unit)));
+             for count in [0, 1, 2, 3, 4, 5] {
+-                let dynamic_layout = Layout::new(rect, count);
++                let dynamic_layout = Layout::new(rect, count, 1.08);
+                 if count == 0 {
+                     assert_eq!(dynamic_layout.toolbar, Rect::NOTHING);
+                 } else {
+@@ -63,17 +77,28 @@ mod tests {
+                     );
+                 }
+             }
+-            for tick in 0..720 {
+-                let angles = Angles::at(tick as f64 * 61.17);
+-                for vertex in &solid.vertices {
+-                    let p = project(
+-                        vertex.rotate(angles.yaw, angles.pitch, angles.roll),
+-                        layout.center,
+-                        24.0 * 1.08 * layout.unit,
+-                    );
+-                    assert!(rect.shrink(5.0 * layout.unit).contains(p));
+-                    assert!(p.y + 5.0 * layout.unit < layout.toolbar.top());
++            for model_size in [0.55, 0.8, 1.08] {
++                let layout = Layout::new(rect, 3, model_size);
++                let mut lowest = f32::MIN;
++                for tick in 0..720 {
++                    let angles = Angles::at(tick as f64 * 61.17);
++                    for vertex in &solid.vertices {
++                        let p = project(
++                            vertex.rotate(angles.yaw, angles.pitch, angles.roll),
++                            layout.center,
++                            24.0 * model_size * layout.unit,
++                        );
++                        assert!(rect.shrink(5.0 * layout.unit).contains(p));
++                        assert!(p.y + 5.0 * layout.unit < layout.toolbar.top());
++                        lowest = lowest.max(p.y);
++                    }
+                 }
++                // The dock hugs the model: no wide empty band for small models.
++                assert!(
++                    layout.toolbar.top() - lowest < 14.0 * layout.unit,
++                    "size {model_size}: gap {}",
++                    (layout.toolbar.top() - lowest) / layout.unit
++                );
+             }
+         }
+     }
+diff --git a/src/main.rs b/src/main.rs
+index 3afa6d2..0810b48 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -13,6 +13,8 @@ mod integrations_panel;
+ mod layout;
+ mod mcp_media;
+ mod motion;
++#[cfg(target_os = "linux")]
++mod mpv_player;
+ mod music_commands;
+ mod note_memory;
+ mod notes;
+@@ -339,7 +341,11 @@ impl PentaKuru {
+             prefs.watch_control_key = watch_control::pairing_key().unwrap_or_default();
+         }
+         let server_handle = if !smoke_test {
+-            Some(server::start_server(prefs.ai.clone(), system::data_dir()))
++            Some(server::start_server(
++                prefs.ai.clone(),
++                system::data_dir(),
++                Some(hotkeys.remote()),
++            ))
+         } else {
+             None
+         };
+@@ -2938,7 +2944,7 @@ impl eframe::App for PentaKuru {
+             };
+             let rect = ui.max_rect();
+             let active_dock_count = self.visible_icons().len();
+-            let layout = layout::Layout::new(rect, active_dock_count);
++            let layout = layout::Layout::new(rect, active_dock_count, self.prefs.size);
+             let unit = layout.unit;
+             let center = layout.center;
+             let scale = 24.0 * self.prefs.size * unit;
+@@ -4240,6 +4246,7 @@ mod tests {
+             port: 0,
+             notifications: vec![],
+             control,
++            actions: None,
+         }));
+         app.server_handle = Some(server::ServerHandle {
+             state: state.clone(),
+diff --git a/src/mcp_media.rs b/src/mcp_media.rs
+index 07a2042..daa507f 100644
+--- a/src/mcp_media.rs
++++ b/src/mcp_media.rs
+@@ -1,4 +1,5 @@
+-//! Penta Music & Penta Clip MCP clients, natural command routing, and Windows audio player.
++//! Penta Music & Penta Clip MCP clients, natural command routing, and the audio player
++//! (Windows: WinRT MediaPlayer, macOS: afplay, Linux: mpv — see `mpv_player`).
+ use crate::integrations;
+ use eframe::egui;
+ use serde::{Deserialize, Serialize};
+@@ -929,6 +930,8 @@ pub struct AudioEngine {
+     worker: Option<AudioWorker>,
+     #[cfg(target_os = "macos")]
+     mac_child: Arc<Mutex<Option<Child>>>,
++    #[cfg(target_os = "linux")]
++    mpv: crate::mpv_player::MpvPlayer,
+ }
+ 
+ #[cfg(windows)]
+@@ -947,6 +950,8 @@ impl Default for AudioEngine {
+             worker: None,
+             #[cfg(target_os = "macos")]
+             mac_child: Arc::new(Mutex::new(None)),
++            #[cfg(target_os = "linux")]
++            mpv: crate::mpv_player::MpvPlayer::default(),
+         }
+     }
+ }
+@@ -1096,10 +1101,34 @@ impl AudioEngine {
+             });
+             Ok(())
+         }
+-        #[cfg(all(not(windows), not(target_os = "macos")))]
++        #[cfg(target_os = "linux")]
++        {
++            let play_id = self.play_gen.fetch_add(1, Ordering::SeqCst) + 1;
++            {
++                let mut snap = self.snapshot.lock().unwrap();
++                snap.state = PlaybackState::Opening;
++                snap.position_secs = 0.0;
++                snap.duration_secs = duration_hint.max(0.0);
++                snap.ended = false;
++                snap.error = None;
++            }
++            self.mpv.play(
++                clean,
++                volume,
++                duration_hint,
++                play_id,
++                self.play_gen.clone(),
++                self.snapshot.clone(),
++                ctx,
++            )
++        }
++        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+         {
+             let _ = (volume, duration_hint, ctx);
+-            Err("Phát stream trực tiếp trong Mini Music Player hỗ trợ Windows và macOS.".into())
++            Err(
++                "Phát stream trực tiếp trong Mini Music Player hỗ trợ Windows, macOS và Linux."
++                    .into(),
++            )
+         }
+     }
+ 
+@@ -1128,6 +1157,15 @@ impl AudioEngine {
+                 }
+             }
+         }
++        #[cfg(target_os = "linux")]
++        {
++            if let Ok(mut snap) = self.snapshot.lock()
++                && matches!(snap.state, PlaybackState::Playing | PlaybackState::Opening)
++            {
++                snap.state = PlaybackState::Paused;
++            }
++            self.mpv.set_pause(true);
++        }
+     }
+ 
+     pub fn resume(&mut self) {
+@@ -1156,19 +1194,33 @@ impl AudioEngine {
+                 }
+             }
+         }
++        #[cfg(target_os = "linux")]
++        {
++            if let Ok(mut snap) = self.snapshot.lock()
++                && snap.state == PlaybackState::Paused
++                && !snap.ended
++            {
++                snap.state = PlaybackState::Playing;
++            }
++            self.mpv.set_pause(false);
++        }
+     }
+ 
+     pub fn set_volume(&mut self, volume: f32) {
+         #[cfg(windows)]
+         let _ = self.send_cmd(&format!("VOL {:.2}", volume.clamp(0.0, 1.0)));
+-        #[cfg(not(windows))]
++        #[cfg(target_os = "linux")]
++        self.mpv.set_volume(volume);
++        #[cfg(not(any(windows, target_os = "linux")))]
+         let _ = volume;
+     }
+ 
+     pub fn seek(&mut self, seconds: f64) {
+         #[cfg(windows)]
+         let _ = self.send_cmd(&format!("SEEK {:.2}", seconds.max(0.0)));
+-        #[cfg(not(windows))]
++        #[cfg(target_os = "linux")]
++        self.mpv.seek(seconds);
++        #[cfg(not(any(windows, target_os = "linux")))]
+         let _ = seconds;
+     }
+ 
+@@ -1190,6 +1242,8 @@ impl AudioEngine {
+             let _ = c.kill();
+             let _ = c.wait();
+         }
++        #[cfg(target_os = "linux")]
++        self.mpv.stop();
+     }
+ 
+     pub fn stop(&mut self) {
+@@ -1208,6 +1262,8 @@ impl AudioEngine {
+             let _ = c.kill();
+             let _ = c.wait();
+         }
++        #[cfg(target_os = "linux")]
++        self.mpv.stop();
+         let mut snap = self.snapshot.lock().unwrap();
+         *snap = PlaybackSnapshot::default();
+     }
+diff --git a/src/sally/launcher.rs b/src/sally/launcher.rs
+index 20c4955..81e21c0 100644
+--- a/src/sally/launcher.rs
++++ b/src/sally/launcher.rs
+@@ -1,5 +1,5 @@
+ //! Hosts the original Sally frontend and services in PentaKuru's executable.
+-#[cfg(all(windows, feature = "sally-full"))]
++#[cfg(all(any(windows, target_os = "linux"), feature = "sally-full"))]
+ mod host {
+     use sally_source::embedded::{Command, Options};
+     use std::sync::{
+@@ -154,7 +154,12 @@ mod host {
+                         break value;
+                     }
+                     if std::time::Instant::now() > deadline {
+-                        return Err("Music chưa tải được trang web/search trong 45 giây.".into());
++                        return Err(format!(
++                            "Music chưa tải được trang web/search trong 45 giây.{}",
++                            take_error()
++                                .map(|e| format!(" Lỗi host: {e}"))
++                                .unwrap_or_default()
++                        ));
+                     }
+                     std::thread::sleep(std::time::Duration::from_millis(500));
+                 };
+@@ -176,18 +181,24 @@ mod host {
+                     crate::integrations::clip_script(),
+                 )?;
+                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
++                let mut last_clip: serde_json::Value;
+                 let clip = loop {
+                     let (tx, rx) = mpsc::channel();
+                     send(Command::ProbeWeb{label:"penta-clip",script:"({origin:location.origin,web:document.documentElement.dataset.pentakuruWeb==='true',width:innerWidth,document_width:document.documentElement.scrollWidth,ready:document.readyState==='complete',search:!!document.querySelector('input[name=\"q\"]')})".into(),reply:tx})?;
+-                    if let Ok(Ok(value)) = rx.recv_timeout(std::time::Duration::from_secs(4))
+-                        && value["ready"] == true
+-                        && value["web"] == true
+-                        && value["origin"] == "https://clip.pentasys.id.vn"
+-                    {
+-                        break value;
++                    match rx.recv_timeout(std::time::Duration::from_secs(4)) {
++                        Ok(Ok(value))
++                            if value["ready"] == true
++                                && value["web"] == true
++                                && value["origin"] == "https://clip.pentasys.id.vn" =>
++                        {
++                            break value;
++                        }
++                        Ok(Ok(value)) => last_clip = value,
++                        Ok(Err(error)) => last_clip = error.into(),
++                        Err(error) => last_clip = error.to_string().into(),
+                     }
+                     if std::time::Instant::now() > deadline {
+-                        return Err("Clip chưa tải được.".into());
++                        return Err(format!("Clip chưa tải được. Trạng thái cuối: {last_clip}"));
+                     }
+                     std::thread::sleep(std::time::Duration::from_millis(500));
+                 };
+@@ -331,7 +342,7 @@ mod host {
+     }
+ }
+ 
+-#[cfg(not(all(windows, feature = "sally-full")))]
++#[cfg(not(all(any(windows, target_os = "linux"), feature = "sally-full")))]
+ mod host {
+     pub fn probe_web(_: &'static str, _: String) -> Result<serde_json::Value, String> {
+         Err("Điều khiển Music cần bản Windows có WebView2/sally-full.".into())
+diff --git a/src/server.rs b/src/server.rs
+index 5b567a5..d64daec 100644
+--- a/src/server.rs
++++ b/src/server.rs
+@@ -35,6 +35,8 @@ pub struct ServerState {
+     pub port: u16,
+     pub notifications: Vec<ServerNotification>,
+     pub control: crate::watch_control::Control,
++    /// Opens PentaKuru panels like the keyboard shortcuts (`POST /api/action`).
++    pub actions: Option<crate::hotkeys::RemoteTrigger>,
+ }
+ 
+ pub struct ServerHandle {
+@@ -68,7 +70,11 @@ pub fn detect_tailscale_ip() -> String {
+ }
+ 
+ /// Khởi động Mini Server trên background thread
+-pub fn start_server(ai_settings: AiSettings, notes_dir: PathBuf) -> ServerHandle {
++pub fn start_server(
++    ai_settings: AiSettings,
++    notes_dir: PathBuf,
++    actions: Option<crate::hotkeys::RemoteTrigger>,
++) -> ServerHandle {
+     let port = DEFAULT_PORT;
+     let tailscale_ip = detect_tailscale_ip();
+ 
+@@ -84,6 +90,7 @@ pub fn start_server(ai_settings: AiSettings, notes_dir: PathBuf) -> ServerHandle
+             timestamp: crate::system::format_date(std::time::SystemTime::now()),
+         }],
+         control: crate::watch_control::Control::default(),
++        actions,
+     }));
+ 
+     let state_clone = Arc::clone(&state);
+@@ -134,6 +141,10 @@ pub fn start_server(ai_settings: AiSettings, notes_dir: PathBuf) -> ServerHandle
+ }
+ 
+ fn handle_client(mut stream: TcpStream, state: Arc<RwLock<ServerState>>) {
++    let from_loopback = stream
++        .peer_addr()
++        .map(|addr| addr.ip().is_loopback())
++        .unwrap_or(false);
+     let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+     let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
+ 
+@@ -153,12 +164,14 @@ fn handle_client(mut stream: TcpStream, state: Arc<RwLock<ServerState>>) {
+ 
+     // Đọc headers
+     let mut content_length: usize = 0;
++    let mut has_origin = false;
+     loop {
+         let mut line = String::new();
+         if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+             break;
+         }
+         let lower = line.to_lowercase();
++        has_origin |= lower.starts_with("origin:");
+         if lower.starts_with("content-length:")
+             && let Some(val) = lower.split(':').nth(1)
+         {
+@@ -198,7 +211,12 @@ fn handle_client(mut stream: TcpStream, state: Arc<RwLock<ServerState>>) {
+     }
+ 
+     // Định tuyến API
+-    let (status_code, body_res) = route_request(method, path, &body_str, &state);
++    let (status_code, body_res) = if path.split('?').next() == Some("/api/action") {
++        // Only local, non-browser callers (desktop shortcuts) may drive the UI.
++        action_request(method, &body_str, from_loopback && !has_origin, &state)
++    } else {
++        route_request(method, path, &body_str, &state)
++    };
+     send_response(
+         &mut stream,
+         status_code,
+@@ -208,6 +226,52 @@ fn handle_client(mut stream: TcpStream, state: Arc<RwLock<ServerState>>) {
+     );
+ }
+ 
++/// `POST /api/action {"action": "ai" | "search" | "notes" | "fix_text" | "translate" | "settings"}`
++fn action_request(
++    method: &str,
++    body: &str,
++    trusted: bool,
++    state: &Arc<RwLock<ServerState>>,
++) -> (u16, String) {
++    if !trusted {
++        return (
++            403,
++            json!({"status":"error","error":"Chỉ nhận lệnh từ chính máy này"}).to_string(),
++        );
++    }
++    if method != "POST" {
++        return (
++            405,
++            json!({"status":"error","error":"Dùng POST"}).to_string(),
++        );
++    }
++    let value: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
++    let Some(action) = crate::hotkeys::Action::from_slug(value["action"].as_str().unwrap_or(""))
++    else {
++        return (
++            400,
++            json!({"status":"error","error":"action phải là ai, search, notes, fix_text, translate hoặc settings"}).to_string(),
++        );
++    };
++    let fired = state
++        .read()
++        .unwrap()
++        .actions
++        .as_ref()
++        .is_some_and(|trigger| trigger.fire(action));
++    if fired {
++        (
++            200,
++            json!({"status":"ok","action":value["action"]}).to_string(),
++        )
++    } else {
++        (
++            503,
++            json!({"status":"error","error":"Giao diện PentaKuru chưa sẵn sàng"}).to_string(),
++        )
++    }
++}
++
+ fn route_request(
+     method: &str,
+     path: &str,
+@@ -646,6 +710,7 @@ mod tests {
+                 port: 0,
+                 notifications: vec![],
+                 control: crate::watch_control::Control::default(),
++                actions: None,
+             }));
+             Self { state, root }
+         }
+@@ -660,6 +725,35 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn action_api_is_local_only_and_validates_the_action() {
++        let fixture = Fixture::new();
++        let call = |trusted: bool, method: &str, body: &str| {
++            let (status, text) = action_request(method, body, trusted, &fixture.state);
++            (
++                status,
++                serde_json::from_str::<serde_json::Value>(&text).unwrap(),
++            )
++        };
++        // Remote peers and browsers (Origin header) are refused.
++        assert_eq!(call(false, "POST", r#"{"action":"ai"}"#).0, 403);
++        assert_eq!(call(true, "GET", "").0, 405);
++        assert_eq!(call(true, "POST", r#"{"action":"rm -rf"}"#).0, 400);
++        // Valid action but no UI attached (headless/smoke test).
++        assert_eq!(call(true, "POST", r#"{"action":"ai"}"#).0, 503);
++        for slug in [
++            "ai",
++            "search",
++            "notes",
++            "fix_text",
++            "spell",
++            "translate",
++            "settings",
++        ] {
++            assert!(crate::hotkeys::Action::from_slug(slug).is_some(), "{slug}");
++        }
++    }
++
+     #[test]
+     fn windows_commands_require_pairing_and_report_progress_and_cancellation() {
+         let fixture = Fixture::new();
+diff --git a/vendor/Sally/src-tauri/Cargo.toml b/vendor/Sally/src-tauri/Cargo.toml
+index 52e2067..9676db0 100644
+--- a/vendor/Sally/src-tauri/Cargo.toml
++++ b/vendor/Sally/src-tauri/Cargo.toml
+@@ -34,6 +34,11 @@ base64 = "0.22"
+ log = "0.4"
+ env_logger = "0.11"
+ 
++[target.'cfg(target_os = "linux")'.dependencies]
++# Embedded host: run integration scripts in the WebKitGTK webview and read the result.
++webkit2gtk = { version = "2.0", features = ["v2_40"] }
++javascriptcore-rs = "1.1"
++
+ [target.'cfg(target_os = "macos")'.dependencies]
+ # Native system-audio capture (no BlackHole). Swift bridge builds with the
+ # Xcode toolchain present on macOS runners; not compiled on other targets.
+diff --git a/vendor/Sally/src-tauri/src/audio/capture.rs b/vendor/Sally/src-tauri/src/audio/capture.rs
+index 8cb74b2..4241822 100644
+--- a/vendor/Sally/src-tauri/src/audio/capture.rs
++++ b/vendor/Sally/src-tauri/src/audio/capture.rs
+@@ -191,6 +191,8 @@ pub fn spawn_system(
+     let stop = Arc::new(AtomicBool::new(false));
+     let mut threads = Vec::new();
+     let mut app_capture_active = false;
++    // Only the Windows / macOS app-capture paths below can set this.
++    #[cfg_attr(not(any(windows, target_os = "macos")), allow(unused_mut))]
+     let mut excludes_self = false;
+ 
+     #[cfg(windows)]
+diff --git a/vendor/Sally/src-tauri/src/embedded.rs b/vendor/Sally/src-tauri/src/embedded.rs
+index c060d6e..6ee2405 100644
+--- a/vendor/Sally/src-tauri/src/embedded.rs
++++ b/vendor/Sally/src-tauri/src/embedded.rs
+@@ -1,5 +1,5 @@
+-//! Windows host for the complete Sally UI inside PentaKuru's process.
+-//! Tauri owns its own Windows UI thread; eframe retains PentaKuru's main thread.
++//! Windows / Linux host for the complete Sally UI inside PentaKuru's process.
++//! Tauri owns its own UI thread (`any_thread`); eframe retains PentaKuru's main thread.
+ use crate::{commands::AppState, config::AppConfig};
+ use std::{
+     path::PathBuf,
+@@ -159,6 +159,20 @@ pub fn run(
+                         Command::ProbeWeb{label,script,reply}=>{
+                             if let Some(window)=handle.get_webview_window(label){
+                                 let failure=reply.clone();
++                                #[cfg(target_os = "linux")]
++                                let result=window.with_webview(move|webview|{
++                                    use webkit2gtk::WebViewExt;
++                                    use javascriptcore::ValueExt;
++                                    let _ = &failure;
++                                    webview.inner().evaluate_javascript(&script,None,None,None::<&webkit2gtk::gio::Cancellable>,move|result|{
++                                        let parsed=result.map_err(|e|e.to_string()).and_then(|value|{
++                                            let json=value.to_json(0).map(|s|s.to_string()).unwrap_or_else(||"null".into());
++                                            serde_json::from_str::<serde_json::Value>(&json).map_err(|e|e.to_string())
++                                        });
++                                        let _=reply.send(parsed);
++                                    });
++                                });
++                                #[cfg(windows)]
+                                 let result=window.with_webview(move|webview|{
+                                     // SAFETY: this closure runs on the WebView UI thread; all COM buffers live through ExecuteScript.
+                                     let result=unsafe{
+diff --git a/vendor/Sally/src-tauri/src/lib.rs b/vendor/Sally/src-tauri/src/lib.rs
+index 2f45b8f..f3773b3 100644
+--- a/vendor/Sally/src-tauri/src/lib.rs
++++ b/vendor/Sally/src-tauri/src/lib.rs
+@@ -8,7 +8,7 @@ pub mod session;
+ pub mod store;
+ pub mod timeline;
+ 
+-#[cfg(all(windows, feature = "embedded"))]
++#[cfg(all(any(windows, target_os = "linux"), feature = "embedded"))]
+ pub mod embedded;
+ 
+ use commands::AppState;
+diff --git a/src/mpv_player.rs b/src/mpv_player.rs
+new file mode 100644
+index 0000000..1f4bfd8
+--- /dev/null
++++ b/src/mpv_player.rs
+@@ -0,0 +1,284 @@
++//! Linux audio for the Mini Music Player: `mpv` plays the stream and is driven
++//! through its JSON IPC socket (pause / volume / seek), which also reports
++//! position, duration and end-of-file back into the shared snapshot.
++use crate::mcp_media::{PlaybackSnapshot, PlaybackState};
++use eframe::egui;
++use serde_json::{Value, json};
++use std::{
++    io::{BufRead, BufReader, ErrorKind, Write},
++    os::unix::{net::UnixStream, process::CommandExt},
++    path::PathBuf,
++    process::{Child, Command, Stdio},
++    sync::{
++        Arc, Mutex,
++        atomic::{AtomicU64, Ordering},
++    },
++    thread,
++    time::{Duration, Instant},
++};
++
++pub struct MpvPlayer {
++    child: Option<Child>,
++    sock: PathBuf,
++}
++
++impl Default for MpvPlayer {
++    fn default() -> Self {
++        let dir = std::env::var_os("XDG_RUNTIME_DIR")
++            .map(PathBuf::from)
++            .unwrap_or_else(std::env::temp_dir);
++        stop_orphans(&dir);
++        Self {
++            child: None,
++            sock: dir.join(format!("pentakuru-mpv-{}.sock", std::process::id())),
++        }
++    }
++}
++
++impl Drop for MpvPlayer {
++    fn drop(&mut self) {
++        self.stop();
++    }
++}
++
++impl MpvPlayer {
++    #[allow(clippy::too_many_arguments)]
++    pub fn play(
++        &mut self,
++        url: &str,
++        volume: f32,
++        duration_hint: f64,
++        play_id: u64,
++        gen_ref: Arc<AtomicU64>,
++        snap: Arc<Mutex<PlaybackSnapshot>>,
++        ctx: &egui::Context,
++    ) -> Result<(), String> {
++        self.stop();
++        let mut command = Command::new("mpv");
++        // Stop the music if PentaKuru dies without cleaning up (killed, crashed). The signal is
++        // tied to the spawning thread, so only arm it from the long-lived main thread.
++        // SAFETY: getpid/gettid are plain syscalls; prctl is async-signal-safe in pre_exec.
++        if unsafe { libc::getpid() == libc::gettid() } {
++            unsafe {
++                command.pre_exec(|| {
++                    libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
++                    Ok(())
++                });
++            }
++        }
++        let child = command
++            .args([
++                "--no-video",
++                "--no-terminal",
++                "--idle=no",
++                "--force-window=no",
++                "--audio-display=no",
++                &format!("--volume={:.0}", volume.clamp(0.0, 1.0) * 100.0),
++                &format!("--input-ipc-server={}", self.sock.display()),
++                "--",
++                url,
++            ])
++            .stdin(Stdio::null())
++            .stdout(Stdio::null())
++            .stderr(Stdio::null())
++            .spawn()
++            .map_err(|e| {
++                if e.kind() == ErrorKind::NotFound {
++                    "Cần cài mpv để phát nhạc trên Linux (vd: sudo pacman -S mpv).".to_owned()
++                } else {
++                    format!("Không chạy được mpv: {e}")
++                }
++            })?;
++        let pid = child.id();
++        self.child = Some(child);
++        let sock = self.sock.clone();
++        let repaint = ctx.clone();
++        thread::spawn(move || monitor(sock, pid, play_id, gen_ref, snap, repaint, duration_hint));
++        Ok(())
++    }
++
++    pub fn set_pause(&self, paused: bool) {
++        self.send(json!({ "command": ["set_property", "pause", paused] }));
++    }
++
++    pub fn set_volume(&self, volume: f32) {
++        let v = f64::from(volume.clamp(0.0, 1.0)) * 100.0;
++        self.send(json!({ "command": ["set_property", "volume", v] }));
++    }
++
++    pub fn seek(&self, seconds: f64) {
++        self.send(json!({ "command": ["seek", seconds.max(0.0), "absolute"] }));
++    }
++
++    pub fn stop(&mut self) {
++        if let Some(mut c) = self.child.take() {
++            let _ = c.kill();
++            let _ = c.wait();
++        }
++        let _ = std::fs::remove_file(&self.sock);
++    }
++
++    fn send(&self, cmd: Value) {
++        if self.child.is_none() {
++            return;
++        }
++        if let Ok(mut s) = UnixStream::connect(&self.sock) {
++            let _ = s.set_write_timeout(Some(Duration::from_millis(300)));
++            let _ = writeln!(s, "{cmd}");
++        }
++    }
++}
++
++/// Reads mpv's property / end-file events for one track until it ends or a newer track starts.
++fn monitor(
++    sock: PathBuf,
++    pid: u32,
++    play_id: u64,
++    gen_ref: Arc<AtomicU64>,
++    snap: Arc<Mutex<PlaybackSnapshot>>,
++    ctx: egui::Context,
++    duration_hint: f64,
++) {
++    let current = || gen_ref.load(Ordering::SeqCst) == play_id;
++    let finish = |error: Option<String>| {
++        if current()
++            && let Ok(mut s) = snap.lock()
++        {
++            s.state = PlaybackState::Stopped;
++            s.ended = true;
++            s.error = error;
++        }
++        ctx.request_repaint();
++    };
++
++    // mpv creates the socket shortly after starting.
++    let start = Instant::now();
++    let stream = loop {
++        if !current() {
++            return;
++        }
++        match UnixStream::connect(&sock) {
++            Ok(s) => break s,
++            // a dead stream makes mpv quit before the socket exists
++            Err(_) if alive(pid) && start.elapsed() < Duration::from_secs(8) => {
++                thread::sleep(Duration::from_millis(100))
++            }
++            Err(_) => return finish(Some("Không mở được luồng âm thanh.".into())),
++        }
++    };
++    let mut writer = match stream.try_clone() {
++        Ok(w) => w,
++        Err(_) => return finish(Some("Không mở được luồng âm thanh.".into())),
++    };
++    for (id, prop) in [(1, "time-pos"), (2, "duration"), (3, "pause")] {
++        let _ = writeln!(
++            writer,
++            "{}",
++            json!({ "command": ["observe_property", id, prop] })
++        );
++    }
++    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
++    let mut reader = BufReader::new(stream);
++    let mut line = String::new();
++    let mut paused = false;
++    let mut painted_pos = -1.0_f64;
++    loop {
++        if !current() {
++            return;
++        }
++        line.clear();
++        match reader.read_line(&mut line) {
++            Ok(0) => return finish(None), // mpv exited
++            Ok(_) => {}
++            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => continue,
++            Err(_) => return finish(None),
++        }
++        let Ok(ev) = serde_json::from_str::<Value>(&line) else {
++            continue;
++        };
++        match ev.get("event").and_then(Value::as_str) {
++            Some("property-change") => {
++                let data = ev.get("data");
++                let mut repaint = true;
++                let Ok(mut s) = snap.lock() else { return };
++                match ev.get("name").and_then(Value::as_str) {
++                    Some("time-pos") => {
++                        if let Some(p) = data.and_then(Value::as_f64) {
++                            // time-pos fires very often: repaint only every ≥ 0.5 s
++                            repaint =
++                                (p - painted_pos).abs() >= 0.5 || s.state != PlaybackState::Playing;
++                            if repaint {
++                                painted_pos = p;
++                            }
++                            s.position_secs = p;
++                            s.state = if paused {
++                                PlaybackState::Paused
++                            } else {
++                                PlaybackState::Playing
++                            };
++                        }
++                    }
++                    Some("duration") => {
++                        s.duration_secs = data.and_then(Value::as_f64).unwrap_or(duration_hint);
++                    }
++                    Some("pause") => {
++                        paused = data.and_then(Value::as_bool).unwrap_or(false);
++                        if s.state != PlaybackState::Opening {
++                            s.state = if paused {
++                                PlaybackState::Paused
++                            } else {
++                                PlaybackState::Playing
++                            };
++                        }
++                    }
++                    _ => {}
++                }
++                drop(s);
++                if repaint {
++                    ctx.request_repaint();
++                }
++            }
++            Some("end-file") => {
++                let failed = ev.get("reason").and_then(Value::as_str) == Some("error");
++                return finish(failed.then(|| "Không mở được luồng âm thanh.".to_owned()));
++            }
++            _ => {}
++        }
++    }
++}
++
++/// True while the process runs (not exited and not yet a zombie waiting to be reaped).
++fn alive(pid: u32) -> bool {
++    std::fs::read_to_string(format!("/proc/{pid}/stat"))
++        .map(|st| {
++            let state = st.rsplit(')').next().unwrap_or("").trim_start();
++            !state.starts_with('Z') && !state.starts_with('X')
++        })
++        .unwrap_or(false)
++}
++
++/// Quits players left behind by an earlier PentaKuru that was killed before it could stop them.
++fn stop_orphans(dir: &std::path::Path) {
++    let Ok(entries) = std::fs::read_dir(dir) else {
++        return;
++    };
++    for entry in entries.flatten() {
++        let name = entry.file_name();
++        let Some(pid) = name
++            .to_str()
++            .and_then(|n| n.strip_prefix("pentakuru-mpv-"))
++            .and_then(|n| n.strip_suffix(".sock"))
++            .and_then(|n| n.parse::<u32>().ok())
++        else {
++            continue;
++        };
++        if pid == std::process::id() || alive(pid) {
++            continue;
++        }
++        if let Ok(mut s) = UnixStream::connect(entry.path()) {
++            let _ = s.set_write_timeout(Some(Duration::from_millis(300)));
++            let _ = writeln!(s, "{}", json!({ "command": ["quit"] }));
++        }
++        let _ = std::fs::remove_file(entry.path());
++    }
++}

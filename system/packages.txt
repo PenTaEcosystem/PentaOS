@@ -1,0 +1,15 @@
+# Gói PentaOS cài sẵn (pacman --needed). Một gói mỗi dòng, # là ghi chú.
+# Phát video/nhạc trong PentaKuru (WebKitGTK)
+gst-plugins-base
+gst-plugins-good
+# Chữ Nhật, Trung, Hàn trong PentaKuru và cả hệ thống
+noto-fonts-cjk
+# Màn hình khởi động ngũ giác
+plymouth
+# Lập trình + Penta Store sau này: git, GitHub, Hugging Face (mô hình AI)
+git
+git-lfs
+github-cli
+python-huggingface-hub
+# Kết nối điện thoại từ xa
+tailscale

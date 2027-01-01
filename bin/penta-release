@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# PentaOS: phát hành một bản mới (chỉ chạy trên máy phát triển).
+#   penta-release 1.0.1 "Có gì mới"   tăng VERSION, commit, đẩy lên và tạo Release trên GitHub
+#   penta-release --goi               chỉ đóng gói bản đang ghi trong VERSION, in ra đường dẫn
+set -euo pipefail
+D="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"; cd "$D"
+REPO=PenTaEcosystem/PentaOS; RA="$HOME/.cache/penta-release"
+die() { echo "DỪNG: $*" >&2; exit 1; }
+
+# đóng gói từ commit hiện tại: <phiên bản>
+goi() {
+    local v=$1 t r f; t=$(mktemp -d); r="$t/PentaOS-$v"; mkdir -p "$RA"
+    git archive --prefix="PentaOS-$v/" HEAD | tar x -C "$t"
+    [ "$(cat "$r/VERSION")" = "$v" ] || die "VERSION trong commit khác $v"
+    # hai file dựng sẵn máy người dùng cần mà không có trong git
+    for f in studio/penta-webview phone/android/build/pentaai.apk; do
+        [ -f "$f" ] && install -D "$f" "$r/$f" || echo "   thiếu $f, bỏ qua" >&2
+    done
+    # không bao giờ phát hành khóa hay địa chỉ máy riêng. goc/: tài liệu mẫu của bên khác; cai-moi-hdd.sh: chính là mẫu dò
+    f=$(. system/cai-moi-hdd.sh; grep -rIlE --exclude-dir=goc --exclude=cai-moi-hdd.sh "$KEYS" "$r" || true; grep -rIlPz --exclude-dir=goc "$PEM" "$r" || true
+        find "$r" \( -name may-tinh.js -o -name '*.keystore' -o -name '*.pass' -o -name '.env' -o -name '*.bak*' \))
+    [ -z "$f" ] || die "gói có thứ không được công khai:"$'\n'"$f"
+    tar czf "$RA/PentaOS-$v.tar.gz" --owner=0 --group=0 -C "$t" "PentaOS-$v"; rm -rf "$t"
+    (cd "$RA" && sha256sum "PentaOS-$v.tar.gz" > SHA256SUMS.txt)
+    echo "$RA/PentaOS-$v.tar.gz"
+}
+
+[ -d .git ] || die "$D chưa phải kho git"
+[ -z "$(git status --porcelain)" ] || die "còn thay đổi chưa commit"
+if [ "${1:-}" = --goi ]; then goi "$(cat VERSION)"; exit; fi
+v=${1:-}; gc=${2:-}; cu=$(cat VERSION)
+[[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [ -n "$gc" ] || { sed -n '2,4p' "$0"; exit 2; }
+export GH_TOKEN; GH_TOKEN=$(gh auth token --user PenTaEcosystem)
+! gh release view "v$v" -R "$REPO" >/dev/null 2>&1 || die "đã có bản v$v"
+if [ "$v" != "$cu" ]; then
+    [ "$(printf '%s\n%s\n' "$cu" "$v" | sort -V | tail -1)" = "$v" ] || die "$v không lớn hơn $cu"
+    echo "$v" > VERSION; git commit -qm "PentaOS $v: $gc" VERSION
+fi
+f=$(goi "$v")
+git push -q origin HEAD:main
+gh release create "v$v" "$f" "$RA/SHA256SUMS.txt" -R "$REPO" --target "$(git rev-parse HEAD)" --title "PentaOS $v" --notes "$gc"

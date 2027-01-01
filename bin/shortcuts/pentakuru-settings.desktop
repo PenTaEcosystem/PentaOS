@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=PentaKuru · Cài đặt
+Exec=/home/pentaos/.local/bin/pentakuru-action settings
+Icon=/home/pentaos/.local/opt/pentakuru/pentakuru-icon.png
+NoDisplay=true
+X-KDE-Shortcuts=Alt+Q

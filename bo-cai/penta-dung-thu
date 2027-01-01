@@ -1,0 +1,24 @@
+#!/bin/bash
+# PentaOS: chuẩn bị phiên dùng thử, chạy trước màn hình đăng nhập. Mọi thứ ghi ở đây nằm trong RAM, tắt máy là mất.
+set -eu
+grep -qw penta.dungthu=1 /proc/cmdline && [ "$(findmnt -nro FSTYPE /)" = overlay ] || exit 1
+U=$(cat /etc/penta/o-mang-di); H=$(getent passwd "$U" | cut -d: -f6)
+# vào thẳng, không hỏi mật khẩu
+mkdir -p /etc/plasmalogin.conf.d /etc/polkit-1/rules.d
+printf '[Autologin]\nUser=%s\nSession=penta-bo-cai.desktop\nRelogin=true\n' "$U" > /etc/plasmalogin.conf.d/penta-bo-cai.conf
+# tài khoản dùng thử không có mật khẩu: khóa màn hình là không vào lại được, nên tắt hẳn việc khóa
+printf '[Daemon][$i]\nAutolock=false\nLockOnResume=false\nTimeout=0\n' > /etc/xdg/kscreenlockerrc
+printf '\n[KDE Action Restrictions][$i]\naction/lock_screen=false\naction/switch_user=false\naction/start_new_session=false\n' >> /etc/xdg/kdeglobals
+rm -f "$H/.config/kscreenlockerrc"
+printf '[Wallet][$i]\nEnabled=false\nFirst Use=false\n' > /etc/xdg/kwalletrc
+# cho lưu Wi-Fi, chặn mở ổ của máy chủ (Windows), không hỏi mật khẩu ở cả hai
+cat > /etc/polkit-1/rules.d/00-penta-dung-thu.rules <<'R'
+polkit.addRule(function(a, s) {
+    if (a.id == "org.freedesktop.NetworkManager.settings.modify.system" && s.local && s.active) return polkit.Result.YES;
+    if (/^org\.freedesktop\.udisks2\..*-system$/.test(a.id) || a.id.indexOf("org.kde.kpmcore") == 0) return polkit.Result.NO;
+});
+R
+# dòng nhắc "đang dùng thử" chạy cùng giao diện; tự cập nhật không có ích khi tắt máy là mất
+install -d -o "$U" -g "$U" "$H/.config/autostart"
+install -m644 -o "$U" -g "$U" /usr/local/lib/penta-bo-cai/nhac.desktop "$H/.config/autostart/penta-dung-thu.desktop"
+mkdir -p /etc/systemd/user; ln -sfn /dev/null /etc/systemd/user/penta-update.timer; rm -f "$H/.config/systemd/user/penta-update.timer"

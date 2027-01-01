@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=PentaKuru
+Comment=Bạn đồng hành PentaOS: ghi chú, tìm kiếm, AI
+Exec=/home/pentaos/.local/bin/pentakuru-launch
+Icon=/home/pentaos/.local/opt/pentakuru/pentakuru-icon.png
+Categories=Utility;
+StartupWMClass=pentakuru
+X-KDE-autostart-phase=2

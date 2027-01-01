@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# PentaOS: xem phiên bản và cập nhật từ GitHub Releases.
+#   penta-os-update              xem bản đang dùng và bản mới nhất
+#   penta-os-update --hoi        có bản mới thì hỏi người dùng, đồng ý mới cài (penta-update gọi mỗi 6 giờ)
+#   penta-os-update --cai        cài bản mới nhất ngay
+#   penta-os-update --quay-lai   trở về bản trước
+#   penta-os-update --lich-su    các lần đã cập nhật
+#
+# Máy người dùng: ~/pentaos-shell là liên kết tới ~/.local/share/pentaos/ban/<phiên bản>, đổi bản là đổi liên kết.
+# Máy phát triển: ~/pentaos-shell là thư mục thật, lệnh này không bao giờ ghi vào đó.
+set -uo pipefail
+REPO=PenTaEcosystem/PentaOS
+WEB=${PENTA_WEB:-https://github.com}          # đổi khi chạy thử với máy chủ giả
+LK="$HOME/pentaos-shell"
+KHO="$HOME/.local/share/pentaos"; BAN="$KHO/ban"
+NHAC="$KHO/de-sau"                            # "<phiên bản> <giờ hỏi lại>"
+
+log() { echo "[penta-os] $*"; logger -t penta-os-update -- "$*" 2>/dev/null || true; }
+bao() {      # thanh panel có thể vừa mở lại nên thử vài lần
+    local i; log "$1 ${2:-}"
+    for i in 1 2 3 4 5; do notify-send -a PentaOS -i system-software-update "$1" "${2:-}" 2>/dev/null && return 0; sleep 2; done; return 0
+}
+dang_dung() { cat "$LK/VERSION" 2>/dev/null || echo 0.0.0; }
+may_phat_trien() { [ -e "$LK" ] && [ ! -L "$LK" ]; }
+# in ra số bản mới nhất; lỗi mạng thì trả về 1
+moi_nhat() {
+    local u; u=$(curl -fsS -m 15 -o /dev/null -w '%{redirect_url}' "$WEB/$REPO/releases/latest") || return 1
+    u=${u##*/tag/v}; [[ $u =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && echo "$u"
+}
+lon_hon() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]; }
+tro_toi() { ln -sfn "$1" "$LK.moi" && mv -Tf "$LK.moi" "$LK"; }
+ghi_su() { echo "$(date '+%F %T')  $1" >> "$KHO/lich-su.txt"; }
+
+# gói tải về có đủ và đọc được không: <thư mục> <phiên bản>
+dung_duoc() {
+    local f
+    [ "$(cat "$1/VERSION" 2>/dev/null)" = "$2" ] || { log "gói không đúng phiên bản"; return 1; }
+    for f in bin/penta-os-update bin/penta-update bin/pentaai-toggle bin/pentakuru-launch system/nang-cap.sh; do
+        bash -n "$1/$f" || { log "hỏng $f"; return 1; }
+    done
+    for f in bin/pentaai-bridge bin/pentaphone-link; do
+        python3 -I -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$1/$f" || { log "hỏng $f"; return 1; }
+    done
+    [ -s "$1/chat/main.qml" ]
+}
+
+# tải và kiểm tra, xong thì gói nằm ở $BAN/<phiên bản>: <phiên bản>
+tai() {
+    local v=$1 t f="PentaOS-$1.tar.gz" muon
+    [ ! -d "$BAN/$v" ] || ! dung_duoc "$BAN/$v" "$v" || return 0
+    mkdir -p "$BAN"; t=$(mktemp -d "$KHO/tam.XXXXXX") || return 1
+    if curl -fsSL -m 600 -o "$t/$f" "$WEB/$REPO/releases/download/v$v/$f" &&
+       curl -fsSL -m 30 -o "$t/SHA256SUMS.txt" "$WEB/$REPO/releases/download/v$v/SHA256SUMS.txt" &&
+       muon=$(awk -v f="$f" '$2==f||$2=="*"f{print $1; exit}' "$t/SHA256SUMS.txt") && [ -n "$muon" ] &&
+       [ "$(sha256sum "$t/$f" | cut -d' ' -f1)" = "$muon" ] &&
+       tar xzf "$t/$f" --no-same-owner -C "$t" && dung_duoc "$t/PentaOS-$v" "$v"
+    then rm -rf "${BAN:?}/$v"; mv "$t/PentaOS-$v" "$BAN/$v"; rm -rf "$t"; return 0; fi
+    rm -rf "$t"; log "tải hoặc kiểm tra bản $v không đạt"; return 1
+}
+
+# đổi sang một bản đã có trên máy; lỗi thì tự trở về bản cũ: <thư mục bản mới>
+doi_sang() {
+    local cu; cu=$(readlink -f "$LK")
+    tro_toi "$1" || return 1
+    if bash "$LK/system/nang-cap.sh"; then [ "$cu" = "$1" ] || echo "$cu" > "$KHO/truoc"; return 0; fi
+    log "bản mới lỗi lúc áp dụng, trở về $cu"
+    tro_toi "$cu"; bash "$LK/system/nang-cap.sh" || true
+    return 1
+}
+
+cai() {
+    local v=$1 cu d; cu=$(dang_dung)
+    exec 8>"$KHO/khoa"; flock -n 8 || { log "đang cập nhật rồi"; return 1; }
+    log "cập nhật $cu -> $v"
+    tai "$v" || { bao "Chưa cập nhật được PentaOS" "Không tải được bản $v. Máy vẫn dùng bản $cu."; return 1; }
+    doi_sang "$BAN/$v" || { ghi_su "$cu -> $v: lỗi, đã trở về $cu"; bao "Chưa cập nhật được PentaOS" "Bản $v bị lỗi nên máy đã trở về bản $cu."; return 1; }
+    rm -f "$NHAC"; ghi_su "$cu -> $v"
+    for d in "$BAN"/*/; do d=${d%/}; [ "$d" = "$(readlink -f "$LK")" ] || [ "$d" = "$(cat "$KHO/truoc" 2>/dev/null)" ] || rm -rf "$d"; done
+    bao "PentaOS đã lên bản $v" "Có gì không ổn, chạy: penta-os-update --quay-lai"
+}
+
+hoi() {
+    local v cu hen tl moi; cu=$(dang_dung)
+    v=$(moi_nhat) || { log "không kiểm tra được bản mới (mất mạng?)"; return 0; }
+    lon_hon "$v" "$cu" || { log "đang dùng bản mới nhất ($cu)"; return 0; }
+    if read -r moi hen 2>/dev/null < "$NHAC" && [ "$moi" = "$v" ] && [ "$(date +%s)" -lt "$hen" ]; then log "bản $v: để sau"; return 0; fi
+    log "có bản $v, đang hỏi người dùng"
+    tl=$(timeout 5h notify-send -a PentaOS -i system-software-update -u critical -A cai="Cập nhật ngay" -A sau="Để sau" \
+        "PentaOS có bản mới $v" "Máy đang dùng bản $cu. Cập nhật từ GitHub bây giờ? Ghi chú và cài đặt của bạn được giữ nguyên.")
+    case $tl in
+        cai) cai "$v" ;;
+        *) echo "$v $(( $(date +%s) + 86400 ))" > "$NHAC"; log "bản $v: để sau, mai hỏi lại" ;;
+    esac
+}
+
+quay_lai() {
+    local t cu; t=$(cat "$KHO/truoc" 2>/dev/null); cu=$(dang_dung)
+    [ -n "$t" ] && [ -d "$t" ] || { bao "Không có bản trước để quay lại"; return 1; }
+    doi_sang "$t" || { bao "Chưa quay lại được bản trước"; return 1; }
+    echo "$cu 9999999999" > "$NHAC"          # không hỏi lại chính bản vừa bỏ; bản mới hơn thì vẫn hỏi
+    ghi_su "$cu -> $(dang_dung): quay lại"; bao "PentaOS đã trở về bản $(dang_dung)"
+}
+
+mkdir -p "$KHO"
+case ${1:-} in
+    --lich-su) cat "$KHO/lich-su.txt" 2>/dev/null || echo "Chưa cập nhật lần nào."; exit ;;
+    ''|--hoi|--cai|--quay-lai) ;;
+    *) sed -n '2,7p' "$0"; exit 2 ;;
+esac
+if [ -z "${1:-}" ]; then
+    echo "PentaOS $(dang_dung)"; v=$(moi_nhat) || { echo "Không kiểm tra được bản mới."; exit 1; }
+    lon_hon "$v" "$(dang_dung)" && echo "Có bản mới $v. Cài: penta-os-update --cai" || echo "Đang là bản mới nhất."
+    exit 0
+fi
+if may_phat_trien; then log "máy phát triển (~/pentaos-shell là thư mục thật), không tự cập nhật"; exit 0; fi
+case $1 in
+    --hoi) hoi ;;
+    --cai) v=$(moi_nhat) || { log "không kiểm tra được bản mới"; exit 1; }
+           lon_hon "$v" "$(dang_dung)" || { echo "Đang là bản mới nhất ($(dang_dung))."; exit 0; }; cai "$v" ;;
+    --quay-lai) quay_lai ;;
+esac

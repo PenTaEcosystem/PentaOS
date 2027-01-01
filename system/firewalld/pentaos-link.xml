@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<service>
+  <short>PentaOS Link</short>
+  <description>Kết nối điện thoại PentaOS với máy tính (pentaphone-link, cổng 3911/tcp). PentaOS chỉ bật cho mạng riêng: mạng nhà và Tailscale.</description>
+  <port protocol="tcp" port="3911"/>
+</service>

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Penta Store
+GenericName=Kho ứng dụng
+Comment=App của hệ sinh thái Penta
+Exec=/home/pentaos/pentaos-shell/bin/penta-store-launch
+Icon=penta-store
+Categories=System;PackageManager;
+Keywords=store;app;kho;cai dat;penta;
+StartupWMClass=penta-store

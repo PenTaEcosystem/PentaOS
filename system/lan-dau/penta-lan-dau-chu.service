@@ -1,0 +1,22 @@
+[Unit]
+Description=PentaOS: thiết lập lần đầu bằng chữ (dự phòng khi giao diện không hiện)
+ConditionPathExists=/etc/penta/lan-dau
+After=systemd-user-sessions.service systemd-vconsole-setup.service
+Conflicts=getty@tty1.service
+
+[Service]
+Type=oneshot
+Environment=LANG=C.UTF-8 TERM=linux
+StandardInput=tty-force
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+ExecStartPre=-/usr/bin/plymouth quit
+ExecStartPre=-/usr/bin/chvt 1
+ExecStartPre=-/usr/bin/sh -c 'setfont -d viscii10-8x16 || setfont viscii10-8x16'
+ExecStart=/usr/local/lib/penta-lan-dau/penta-lan-dau
+ExecStartPost=-/usr/bin/systemctl --no-block start plasmalogin.service
+TimeoutStartSec=infinity
+Restart=on-failure
+RestartSec=1

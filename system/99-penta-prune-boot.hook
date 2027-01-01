@@ -1,0 +1,11 @@
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Target = usr/lib/modules/*/vmlinuz
+
+[Action]
+Description = PentaOS: dọn mục khởi động của kernel cũ
+When = PostTransaction
+Exec = /usr/local/bin/penta-prune-boot

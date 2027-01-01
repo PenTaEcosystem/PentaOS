@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# PentaOS tự cập nhật (bộ hẹn giờ penta-update.timer: 10 phút sau khi mở máy, rồi mỗi 6 giờ).
+#   penta-update              chạy một lần: PentaOS (hỏi trước), Penta Store, app trong Store, bộ doanh nghiệp (chỉ báo)
+#   penta-update --rollback   quay Penta Store về bản trước
+# Bật/tắt từng phần trong ~/.config/pentastore/update.conf (ASK_OS=1 AUTO_STORE=1 AUTO_APPS=1 NOTIFY_SUITES=1).
+set -uo pipefail
+
+OPT="$HOME/.local/opt/penta-store"
+BUILD="$HOME/.cache/penta-store-build"          # bản sao riêng để dựng, không đụng ~/src/PentaStore-App
+PATCH="$HOME/pentaos-shell/patches/penta-store-pentaos.patch"
+REPO="https://github.com/PenTaEcosystem/PentaStore-App"
+CONF="$HOME/.config/pentastore/update.conf"
+LOG="$HOME/.cache/penta-update.log"
+SUITES="$HOME/.local/share/penta/suites"
+export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
+
+ASK_OS=1 AUTO_STORE=1 AUTO_APPS=1 NOTIFY_SUITES=1
+[ -f "$CONF" ] && . "$CONF"
+
+mkdir -p "$(dirname "$LOG")"
+exec 9>"$HOME/.cache/penta-update.lock"
+flock -n 9 || { echo "penta-update đang chạy"; exit 0; }
+exec > >(tee -a "$LOG") 2>&1
+echo "==== $(date '+%F %T')"
+
+note() { notify-send -a "Penta Store" -i penta-store "$1" "${2:-}" 2>/dev/null || true; echo "-> $1 ${2:-}"; }
+
+if [ "${1:-}" = --rollback ]; then
+    [ -x "$OPT/penta-store.prev" ] || { note "Không có bản Penta Store trước để quay lại"; exit 1; }
+    mv "$OPT/penta-store" "$OPT/penta-store.bad"; mv "$OPT/penta-store.prev" "$OPT/penta-store"
+    [ -f "$OPT/commit.prev" ] && mv "$OPT/commit.prev" "$OPT/commit"
+    note "Đã quay Penta Store về bản trước"; exit 0
+fi
+
+# ---------- 1. Penta Store tự cập nhật ----------
+store_update() {
+    command -v cargo >/dev/null || { echo "chưa có Rust, bỏ qua Penta Store"; return; }
+    # rustup chưa đặt bản mặc định trên máy này: dùng bản đã cài đầu tiên
+    [ -n "${RUSTUP_TOOLCHAIN:-}" ] || export RUSTUP_TOOLCHAIN="$(rustup toolchain list 2>/dev/null | awk 'NR==1{print $1}')"
+    [ -d "$BUILD/.git" ] || git clone -q "$REPO" "$BUILD" || { echo "không tải được mã Penta Store"; return; }
+    git -C "$BUILD" fetch -q origin || { echo "không có mạng, để lần sau"; return; }
+    local remote built
+    remote=$(git -C "$BUILD" rev-parse origin/HEAD 2>/dev/null || git -C "$BUILD" rev-parse origin/main)
+    built=$(cat "$OPT/commit" 2>/dev/null || true)
+    if [ "$remote" = "$built" ]; then echo "Penta Store: đang là bản mới nhất (${remote:0:7})"; return; fi
+    echo "Penta Store: có bản mới ${remote:0:7} (đang dùng ${built:0:7})"
+    git -C "$BUILD" reset -q --hard "$remote" && git -C "$BUILD" clean -qfd
+    if [ -f "$PATCH" ] && ! git -C "$BUILD" apply "$PATCH"; then
+        note "Penta Store có bản mới nhưng chưa cập nhật" "Phần riêng của PentaOS không khớp code mới, cần sửa bản vá. Bản đang dùng vẫn chạy bình thường."
+        return
+    fi
+    if ! (cd "$BUILD" && nice -n 10 cargo build --release -q); then
+        note "Penta Store: dựng bản mới bị lỗi" "Giữ nguyên bản đang dùng. Xem $LOG"
+        return
+    fi
+    # thử mở bản mới (chụp màn hình rồi thoát) trước khi thay
+    local new="$BUILD/target/release/penta-store" shot
+    shot=$(mktemp --suffix=.png)
+    if [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; then
+        if ! PENTA_SNAPSHOT="$shot" PENTA_SIZE=400x300 timeout 60 "$new" >/dev/null 2>&1 || [ ! -s "$shot" ]; then
+            rm -f "$shot"
+            note "Penta Store: bản mới không mở được" "Giữ nguyên bản đang dùng."
+            return
+        fi
+    fi
+    rm -f "$shot"
+    cp -f "$OPT/penta-store" "$OPT/penta-store.prev" 2>/dev/null; cp -f "$OPT/commit" "$OPT/commit.prev" 2>/dev/null
+    install -Dm755 "$new" "$OPT/penta-store.new" && mv "$OPT/penta-store.new" "$OPT/penta-store"
+    echo "$remote" > "$OPT/commit"
+    note "Penta Store đã cập nhật" "Bản ${remote:0:7}: $(git -C "$BUILD" log -1 --format=%s "$remote")"
+}
+
+# ---------- 2. App trong Store ----------
+apps_update() {
+    [ -x "$OPT/penta-store" ] || return
+    local out ok=() ask=() err=()
+    out=$( [ -f "$HOME/.config/pentastore/env" ] && set -a && . "$HOME/.config/pentastore/env" && set +a
+           "$OPT/penta-store" update --auto 2>/dev/null )
+    echo "$out"
+    while IFS='|' read -r kind name rest; do
+        case "$kind" in OK) ok+=("$name $rest") ;; ASK) ask+=("$name") ;; ERR) err+=("$name") ;; esac
+    done <<<"$out"
+    [ ${#ok[@]} -gt 0 ] && note "Đã cập nhật ${#ok[@]} app" "$(printf '%s, ' "${ok[@]}" | sed 's/, $//')"
+    [ ${#ask[@]} -gt 0 ] && note "${#ask[@]} app có bản mới" "Mở Penta Store → Cập nhật: $(printf '%s, ' "${ask[@]}" | sed 's/, $//')"
+    [ ${#err[@]} -gt 0 ] && note "Không cập nhật được ${#err[@]} app" "$(printf '%s, ' "${err[@]}" | sed 's/, $//'). Xem $LOG"
+    return 0
+}
+
+# ---------- 3. Bộ doanh nghiệp: chỉ báo, không tự cập nhật (đang phục vụ công ty) ----------
+suites_check() {
+    local d id src remote mark
+    for d in "$SUITES"/*/; do
+        [ -f "$d/installed" ] || continue
+        id=$(basename "$d"); src="$d/src"; mark="$HOME/.cache/penta-suite/$id.update"
+        [ -d "$src/.git" ] || continue
+        git -C "$src" fetch -q origin 2>/dev/null || continue
+        remote=$(git -C "$src" rev-parse FETCH_HEAD)
+        if [ "$remote" = "$(git -C "$src" rev-parse HEAD)" ]; then rm -f "$mark"; echo "$id: mới nhất"; continue; fi
+        if [ "$(cat "$mark" 2>/dev/null)" != "$remote" ]; then
+            mkdir -p "$(dirname "$mark")"; echo "$remote" > "$mark"
+            note "Penta Business có bản mới" "Mở Penta Store → Cập nhật khi tiện (dịch vụ sẽ khởi động lại vài phút)."
+        fi
+    done
+}
+
+# ---------- 0. PentaOS: có bản mới thì hỏi, chạy riêng vì phải chờ người dùng bấm ----------
+os_ask() {
+    systemctl --user is-active -q penta-os-hoi.service && return
+    systemd-run --user --collect -q --unit=penta-os-hoi "$(dirname "$(readlink -f "$0")")/penta-os-update" --hoi || echo "không mở được phần hỏi cập nhật PentaOS"
+}
+
+[ "$ASK_OS" = 1 ] && os_ask
+[ "$AUTO_STORE" = 1 ] && store_update
+[ "$AUTO_APPS" = 1 ] && apps_update
+[ "$NOTIFY_SUITES" = 1 ] && suites_check
+echo "xong"

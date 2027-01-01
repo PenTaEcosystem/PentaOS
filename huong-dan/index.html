@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bắt đầu với PentaOS</title>
+<style>
+:root{
+  --bg:#0c0c0e;--panel:#151518;--line:#2b2b31;--text:#f2f2f2;--dim:#a6a6b0;
+  --accent:#b79cff;--on-accent:#17102b;--ok:#62d59a;--warn:#f0b95a;--warn-bg:#241c0e;--warn-line:#57431c;
+}
+@media (prefers-color-scheme:light){:root{
+  --bg:#fafafb;--panel:#fff;--line:#dcdce2;--text:#17171a;--dim:#5c5c66;
+  --accent:#5a3bc4;--on-accent:#fff;--ok:#13734a;--warn:#7d5200;--warn-bg:#fff6e3;--warn-line:#ecd29b;
+}}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:24px}
+body{margin:0;background:var(--bg);color:var(--text);font:17px/1.6 Inter,"Noto Sans",system-ui,sans-serif}
+a{color:var(--accent)}
+:focus-visible{outline:3px solid var(--accent);outline-offset:3px;border-radius:6px}
+.page{display:grid;grid-template-columns:250px minmax(0,700px);gap:64px;max-width:1080px;margin:0 auto;padding:48px 24px 96px}
+aside{position:sticky;top:32px;align-self:start}
+.brand{display:flex;align-items:center;gap:12px;font-weight:700;font-size:20px;margin-bottom:24px}
+.brand svg{width:38px;height:38px}
+nav ol,nav ul{list-style:none;margin:0;padding:0}
+nav a{display:flex;gap:10px;padding:7px 10px;border-radius:8px;color:var(--dim);text-decoration:none;font-size:15px}
+nav a:hover{background:var(--panel);color:var(--text)}
+nav a .n{width:20px;flex:none;text-align:center;font-variant-numeric:tabular-nums}
+nav a.done .n{color:var(--ok)}
+nav ul{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+.count{margin:16px 10px 0;font-size:14px;color:var(--dim)}
+h1{font-size:40px;line-height:1.15;letter-spacing:-.02em;margin:0 0 12px;text-wrap:balance}
+h2{font-size:26px;line-height:1.25;letter-spacing:-.01em;margin:0 0 8px;text-wrap:balance}
+h3{font-size:18px;margin:24px 0 4px}
+p{margin:0 0 12px}
+.lead{font-size:19px;color:var(--dim);margin-bottom:24px}
+section{padding:40px 0;border-top:1px solid var(--line)}
+ol.do,ul.do{margin:12px 0;padding-left:24px}
+.do li{margin:6px 0;padding-left:4px}
+.note{border:1px solid var(--warn-line);background:var(--warn-bg);border-radius:10px;padding:14px 16px;margin:16px 0}
+.note b:first-child{color:var(--warn)}
+.soon{display:inline-block;font-size:13px;line-height:1;padding:4px 8px;border-radius:99px;border:1px solid var(--warn-line);color:var(--warn);background:var(--warn-bg);white-space:nowrap;vertical-align:2px}
+.opt{font-size:15px;font-weight:400;color:var(--dim);letter-spacing:0}
+kbd{font-family:inherit;font-size:14px;font-weight:600;line-height:1;display:inline-block;padding:4px 8px;border:1px solid var(--line);border-bottom-width:2px;border-radius:7px;background:var(--panel);white-space:nowrap}
+.scroll{overflow-x:auto;margin:16px 0}
+table{border-collapse:collapse;width:100%;font-size:16px}
+th,td{text-align:left;vertical-align:top;padding:11px 14px 11px 0;border-bottom:1px solid var(--line)}
+th{font-size:14px;color:var(--dim);font-weight:600}
+label.check{display:inline-flex;align-items:center;gap:10px;margin-top:14px;padding:10px 16px;border:1px solid var(--line);border-radius:99px;background:var(--panel);cursor:pointer;font-weight:600;font-size:15px}
+label.check input{width:18px;height:18px;margin:0;accent-color:var(--ok)}
+label.check:has(input:checked){border-color:var(--ok);color:var(--ok)}
+footer{border-top:1px solid var(--line);padding-top:24px;color:var(--dim);font-size:15px}
+@media (max-width:860px){
+  .page{grid-template-columns:minmax(0,1fr);gap:24px;padding-top:24px}
+  aside{position:static}
+  nav{border:1px solid var(--line);border-radius:12px;padding:8px}
+  h1{font-size:32px}
+}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+@media print{aside,label.check{display:none}.page{display:block}section{break-inside:avoid}}
+</style>
+</head>
+<body>
+<div class="page">
+<aside>
+  <div class="brand">
+    <svg viewBox="0 0 100 100" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="4" stroke-linejoin="round"><path fill="currentColor" d="M50 50V10l38 27.600z"/><path d="M50 10l38 27.600-14.500 44.800h-47L12 37.600zM50 50V10M50 50l38-12.400M50 50l23.500 32.400M50 50L26.500 82.400M50 50L12 37.600"/><circle cx="50" cy="50" r="10" fill="var(--bg)"/></svg>
+    PentaOS
+  </div>
+  <nav aria-label="Các bước">
+    <ol>
+      <li><a href="#b1"><span class="n">1</span>Tên và mật khẩu máy</a></li>
+      <li><a href="#b2"><span class="n">2</span>Mạng và gõ tiếng Việt</a></li>
+      <li><a href="#b3"><span class="n">3</span>Đăng nhập AI</a></li>
+      <li><a href="#b4"><span class="n">4</span>Làm quen PentaKuru</a></li>
+      <li><a href="#b5"><span class="n">5</span>Cài app từ Penta Store</a></li>
+      <li><a href="#b6"><span class="n">6</span>Nối điện thoại</a></li>
+    </ol>
+    <ul>
+      <li><a href="#truoc"><span class="n"></span>Trước khi cài</a></li>
+      <li><a href="#win"><span class="n"></span>Đang dùng Windows</a></li>
+      <li><a href="#mk"><span class="n"></span>Giữ mật khẩu thế nào</a></li>
+      <li><a href="#den"><span class="n"></span>Máy bị màn hình đen</a></li>
+    </ul>
+  </nav>
+  <p class="count" id="count" aria-live="polite"></p>
+</aside>
+
+<main>
+  <h1>Bắt đầu với PentaOS</h1>
+  <p class="lead">Sáu bước cho lần đầu mở máy. Bước 1 và 2 cần làm ngay, các bước còn lại làm lúc nào cũng được.</p>
+  <div class="note"><b>Bản nháp.</b> Mục có nhãn <span class="soon">Sắp có</span> chưa dùng được trong bản hiện tại.</div>
+
+  <section id="truoc">
+    <h2>Trước khi cài</h2>
+    <p>Đọc phần này nếu bạn tự cài PentaOS. Máy đã cài sẵn thì sang bước 1.</p>
+    <ul class="do">
+      <li><b>Chép dữ liệu quan trọng ra ổ khác.</b> Chọn "Xóa cả ổ" là mất hết những gì đang có trên ổ đó.</li>
+      <li><b>Cắm sạc</b> trong suốt lúc cài.</li>
+      <li><b>Nhìn kỹ tên và dung lượng ổ</b> trước khi bấm Cài. Rút các ổ USB không cần dùng để khỏi chọn nhầm.</li>
+      <li><b>Để bộ cài kiểm tra ổ.</b> Nếu màn hình báo ổ sắp hỏng, hãy thay ổ rồi mới cài. <span class="soon">Sắp có</span></li>
+    </ul>
+  </section>
+
+  <section id="win">
+    <h2>Đang dùng Windows, mở PentaOS từ ổ cắm ngoài</h2>
+    <p>PentaOS chạy thẳng từ ổ HDD cắm qua USB. Windows và dữ liệu trong máy vẫn giữ nguyên. Rút ổ ra, bật máy lên là về lại Windows.</p>
+    <h3>Làm một lần trên Windows</h3>
+    <ol class="do">
+      <li><b>Lấy khóa khôi phục BitLocker trước.</b> Mở <i>account.microsoft.com/devices/recoverykey</i>, chụp lại dãy 48 số bằng điện thoại. Sau khi đổi cài đặt ở bước 3, Windows có thể hỏi dãy số này. Trang không hiện khóa nào thì mở Cài đặt của Windows, tìm "BitLocker" hoặc "Mã hóa thiết bị" xem có đang bật không. Đang bật mà chưa có khóa thì dừng ở đây.</li>
+      <li>Trong Windows, mở Cài đặt, Hệ thống, Phục hồi (Recovery). Ở mục Khởi động nâng cao (Advanced startup), bấm <b>Khởi động lại ngay</b>.</li>
+      <li>Chọn Khắc phục sự cố (Troubleshoot), Tùy chọn nâng cao (Advanced options), <b>UEFI Firmware Settings</b>. Trong màn hình cài đặt của máy, tìm <b>Secure Boot</b>, chuyển sang <b>Disabled</b>, lưu lại rồi thoát.</li>
+    </ol>
+    <h3>Mỗi lần muốn vào PentaOS</h3>
+    <ol class="do">
+      <li>Cắm ổ HDD vào máy, nên dùng cổng USB màu xanh cho nhanh.</li>
+      <li>Trong Windows, giữ phím <kbd>Shift</kbd> và bấm <b>Khởi động lại</b>.</li>
+      <li>Chọn <b>Dùng thiết bị</b> (Use a device), rồi chọn ổ USB.</li>
+      <li>Lần đầu, PentaOS hỏi tên và mật khẩu mới. Làm tiếp từ bước 1 bên dưới.</li>
+    </ol>
+    <p>Không thấy ổ USB trong danh sách? Tắt máy, bật lại và bấm liên tục phím chọn ổ: thường là <kbd>F12</kbd> (Lenovo, Dell, Acer), <kbd>F9</kbd> (HP), <kbd>F8</kbd> hoặc <kbd>Esc</kbd> (Asus), <kbd>F11</kbd> (MSI).</p>
+    <div class="note"><b>Windows hỏi "Bạn cần định dạng ổ đĩa"?</b> Bấm <b>Hủy</b>. Windows không đọc được ổ của PentaOS nên mới hỏi vậy. Bấm Định dạng là mất PentaOS.</div>
+    <ul class="do">
+      <li><b>Đừng rút ổ khi PentaOS đang chạy.</b> Tắt máy hẳn rồi mới rút.</li>
+      <li><b>Đồng hồ Windows bị lệch vài giờ</b> sau khi dùng PentaOS: trong Windows, mở Cài đặt, Thời gian và ngôn ngữ, Ngày và giờ, bấm <b>Đồng bộ ngay</b>.</li>
+    </ul>
+  </section>
+
+  <section id="b1">
+    <h2>1. Tên và mật khẩu máy</h2>
+    <p>Lần đầu bật lên, PentaOS hỏi tên bạn và cho bạn tự đặt mật khẩu, như khi mở một máy Windows mới. Máy không có mật khẩu đặt sẵn. <span class="soon">Sắp có</span></p>
+    <ol class="do">
+      <li>Nhập tên của bạn.</li>
+      <li>Đặt mật khẩu. Cách dễ nhớ mà khó đoán: ghép bốn từ không liên quan, ví dụ kiểu <i>ghe-mua-so-cam</i>. Đừng dùng đúng ví dụ này.</li>
+      <li><b>Viết không dấu</b>, vì màn hình mở khóa có thể không gõ được tiếng Việt.</li>
+      <li>Nhập lại lần nữa rồi bấm Tiếp tục.</li>
+    </ol>
+    <p>Mật khẩu này dùng để mở khóa máy và cho phép cài phần mềm hệ thống.</p>
+    <div class="note"><b>Ghi lại mật khẩu ra giấy</b> và cất ở nơi an toàn. Mật khẩu chỉ nằm trên máy của bạn, nên không có nút "Quên mật khẩu" gửi qua email.</div>
+    <label class="check"><input type="checkbox" data-step="b1">Đã xong bước 1</label>
+  </section>
+
+  <section id="b2">
+    <h2>2. Mạng và gõ tiếng Việt</h2>
+    <ol class="do">
+      <li>Bấm biểu tượng mạng ở góc màn hình, chọn Wi‑Fi và nhập mật khẩu Wi‑Fi.</li>
+      <li>Mở một ô bất kỳ và gõ thử theo kiểu Telex: <kbd>tieengs vieetj</kbd> sẽ thành "tiếng việt".</li>
+      <li>Nếu chữ không có dấu, bấm <kbd>Ctrl</kbd> + <kbd>Space</kbd> để đổi bộ gõ.</li>
+    </ol>
+    <label class="check"><input type="checkbox" data-step="b2">Đã xong bước 2</label>
+  </section>
+
+  <section id="b3">
+    <h2>3. Đăng nhập AI</h2>
+    <p>Bấm phím <kbd>Windows</kbd> để mở PentaAI. Bạn dùng tài khoản AI của chính mình, PentaOS không kèm sẵn tài khoản nào.</p>
+    <ol class="do">
+      <li>Vào Cài đặt trong PentaAI.</li>
+      <li>Chọn Claude hoặc AGY, bấm Cài đặt rồi Đăng nhập. Trình duyệt sẽ mở để bạn xác nhận.</li>
+      <li>Quay lại PentaAI và hỏi thử một câu.</li>
+    </ol>
+    <p>Có API key riêng thì dán vào cùng trang đó.</p>
+    <label class="check"><input type="checkbox" data-step="b3">Đã xong bước 3</label>
+  </section>
+
+  <section id="b4">
+    <h2>4. Làm quen PentaKuru</h2>
+    <p>PentaKuru là khối ngũ giác nổi trên màn hình. Ở app nào bạn cũng gọi được nó bằng phím tắt:</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Bấm</th><th>Để làm gì</th></tr></thead>
+      <tbody>
+        <tr><td><kbd>Alt</kbd> + <kbd>A</kbd></td><td>Hỏi AI</td></tr>
+        <tr><td><kbd>Alt</kbd> + <kbd>S</kbd></td><td>Tìm file trên máy</td></tr>
+        <tr><td><kbd>Alt</kbd> + <kbd>N</kbd></td><td>Mở ghi chú</td></tr>
+        <tr><td><kbd>Alt</kbd> + <kbd>Z</kbd></td><td>Sửa chính tả đoạn đang chọn</td></tr>
+        <tr><td><kbd>Alt</kbd> + <kbd>T</kbd></td><td>Dịch đoạn đang chọn</td></tr>
+        <tr><td><kbd>Alt</kbd> + <kbd>Q</kbd></td><td>Cài đặt PentaKuru</td></tr>
+      </tbody>
+    </table></div>
+    <p>Thử ngay: bấm <kbd>Alt</kbd> + <kbd>N</kbd> và viết ghi chú đầu tiên.</p>
+    <label class="check"><input type="checkbox" data-step="b4">Đã xong bước 4</label>
+  </section>
+
+  <section id="b5">
+    <h2>5. Cài app từ Penta Store</h2>
+    <ol class="do">
+      <li>Mở Penta Store trong danh sách ứng dụng.</li>
+      <li>Chọn một app và bấm <b>Cài đặt</b>. Cài xong, nút đổi thành <b>Mở</b>.</li>
+      <li>Nút ghi <b>Tải về</b> hoặc <b>Xem trên GitHub</b> nghĩa là Store chưa tự cài được app đó.</li>
+    </ol>
+    <p>Các app Penta Business và Frappe tải vài GB và cần Docker. Chỉ cài khi bạn thật sự dùng tới.</p>
+    <label class="check"><input type="checkbox" data-step="b5">Đã xong bước 5</label>
+  </section>
+
+  <section id="b6">
+    <h2>6. Nối điện thoại <span class="opt">(không bắt buộc)</span></h2>
+    <h3>Khi điện thoại và máy cùng Wi‑Fi</h3>
+    <p>Mở PentaAI, vào Cài đặt, Hồ sơ, Kết nối điện thoại rồi quét mã QR. Chỉ bấm đồng ý khi sáu số trên điện thoại giống sáu số trên máy.</p>
+    <h3>Khi bạn ở ngoài</h3>
+    <p>Cần thêm Tailscale, dịch vụ nối riêng các thiết bị của bạn với nhau.</p>
+    <ol class="do">
+      <li>Trong PentaAI, vào Cài đặt và mở trang Tailscale, rồi bấm Đăng nhập.</li>
+      <li>Đăng nhập bằng tài khoản Google, Microsoft hoặc GitHub có sẵn. Tailscale không tạo thêm mật khẩu riêng.</li>
+      <li>Cài Tailscale trên điện thoại và đăng nhập <b>cùng tài khoản</b>.</li>
+    </ol>
+    <label class="check"><input type="checkbox" data-step="b6">Đã xong bước 6</label>
+  </section>
+
+  <section id="mk">
+    <h2>Giữ mật khẩu thế nào</h2>
+    <p>Bạn chỉ cần nhớ hai thứ: mật khẩu máy và mật khẩu của tài khoản email chính.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Loại</th><th>Dùng khi nào</th><th>Nên làm</th></tr></thead>
+      <tbody>
+        <tr><td><b>Mật khẩu máy</b></td><td>Mở khóa, cài phần mềm hệ thống</td><td>Tự đặt, không dùng lại ở trang web nào</td></tr>
+        <tr><td><b>Ví KDE</b></td><td>Cất khóa AI và mật khẩu Wi‑Fi</td><td>Nếu máy hỏi, đặt trùng với mật khẩu máy</td></tr>
+        <tr><td><b>Tài khoản AI</b></td><td>Đăng nhập Claude, AGY</td><td>Đăng nhập qua trình duyệt, không gửi cho ai</td></tr>
+        <tr><td><b>Tailscale</b></td><td>Nối máy từ xa</td><td>Bật xác minh hai bước cho tài khoản Google, Microsoft hoặc GitHub bạn dùng</td></tr>
+      </tbody>
+    </table></div>
+    <p>Không ai hỗ trợ PentaOS cần biết mật khẩu của bạn. Ai hỏi thì đừng đưa.</p>
+  </section>
+
+  <section id="den">
+    <h2>Máy bị màn hình đen</h2>
+    <p>Thường do driver card màn hình hoặc một lần cập nhật chưa xong. Dữ liệu của bạn thường vẫn còn. Làm lần lượt:</p>
+    <ol class="do">
+      <li><b>Chờ 2 phút.</b> Lần mở đầu tiên và lần mở sau cập nhật có thể lâu hơn bình thường.</li>
+      <li><b>Kiểm tra màn hình.</b> Tăng độ sáng, rút màn hình ngoài ra.</li>
+      <li><b>Khởi động lại.</b> Giữ nút nguồn khoảng 10 giây cho máy tắt hẳn rồi bật lên.</li>
+      <li><b>Vào chế độ an toàn.</b> Ngay khi bật máy, giữ phím <kbd>Space</kbd> để hiện danh sách khởi động, rồi chọn <b>PentaOS (an toàn)</b>. <span class="soon">Sắp có</span></li>
+      <li><b>Quay lại bản trước.</b> Cũng trong danh sách đó, chọn bản trước lần cập nhật. <span class="soon">Sắp có</span></li>
+    </ol>
+    <div class="note"><b>Vẫn đen?</b> Đừng cài lại ngay. Chụp ảnh màn hình và ghi lại tên máy, card màn hình, việc bạn vừa làm trước đó (cập nhật, cài driver) rồi gửi cho người hỗ trợ.</div>
+  </section>
+
+  <footer>
+    <p>Trang này mở được khi không có mạng. Dấu đã xong chỉ lưu trên máy của bạn.</p>
+    <p>Bản nháp ngày 20/12/2026.</p>
+  </footer>
+</main>
+</div>
+<script>
+(function(){
+  var KEY='pentaos-bat-dau',boxes=[].slice.call(document.querySelectorAll('[data-step]')),saved={};
+  try{saved=JSON.parse(localStorage.getItem(KEY))||{}}catch(e){}
+  function draw(){
+    var n=0;
+    boxes.forEach(function(b,i){
+      var a=document.querySelector('nav a[href="#'+b.dataset.step+'"]');
+      n+=b.checked?1:0;
+      a.classList.toggle('done',b.checked);
+      a.querySelector('.n').textContent=b.checked?'✓':i+1;
+    });
+    document.getElementById('count').textContent='Đã xong '+n+' / '+boxes.length+' bước';
+  }
+  boxes.forEach(function(b){
+    b.checked=!!saved[b.dataset.step];
+    b.addEventListener('change',function(){
+      saved[b.dataset.step]=b.checked;
+      try{localStorage.setItem(KEY,JSON.stringify(saved))}catch(e){}
+      draw();
+    });
+  });
+  draw();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,571 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -61,6 +61,12 @@
+ [target.'cfg(unix)'.dependencies]
+ libc = "0.2"
+ 
++[target.'cfg(target_os = "linux")'.dependencies]
++# Sửa chính tả trên Wayland: đọc vùng bôi đen và gửi phím dán qua KWin.
++arboard = { version = "3.6", features = ["wayland-data-control"] }
++wayland-client = "0.31"
++wayland-protocols-plasma = { version = "0.3", features = ["client"] }
++
+ [profile.release]
+ opt-level = 3
+ lto = "thin"
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -309,6 +309,7 @@
+  "parking_lot",
+  "percent-encoding",
+  "windows-sys 0.60.2",
++ "wl-clipboard-rs",
+  "x11rb",
+ ]
+ 
+@@ -867,7 +868,7 @@
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "6fac387a98bb7c37292057cffc56d62ecb629900026402633ae9160df93a8766"
+ dependencies = [
+- "nom",
++ "nom 7.1.3",
+ ]
+ 
+ [[package]]
+@@ -1456,7 +1457,7 @@
+ dependencies = [
+  "bit-set 0.8.0",
+  "cssparser",
+- "foldhash",
++ "foldhash 0.2.0",
+  "html5ever",
+  "precomputed-hash",
+  "selectors",
+@@ -1875,6 +1876,12 @@
+ checksum = "aedcfb3409746eddb02b9e19ebda1c3394f759a152e48ee875a0844d1b955484"
+ 
+ [[package]]
++name = "fixedbitset"
++version = "0.5.9"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
++
++[[package]]
+ name = "flate2"
+ version = "1.1.10"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -1893,6 +1900,12 @@
+ 
+ [[package]]
+ name = "foldhash"
++version = "0.1.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
++
++[[package]]
++name = "foldhash"
+ version = "0.2.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
+@@ -2282,7 +2295,7 @@
+ checksum = "ed4a1bb24121291d27230c1b1b44e07d6a9b28cefdb32fe1581dfb84e14f940a"
+ dependencies = [
+  "bytemuck",
+- "foldhash",
++ "foldhash 0.2.0",
+  "hashbrown 0.17.1",
+  "log",
+  "peniko",
+@@ -2479,11 +2492,20 @@
+ 
+ [[package]]
+ name = "hashbrown"
++version = "0.15.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
++dependencies = [
++ "foldhash 0.1.5",
++]
++
++[[package]]
++name = "hashbrown"
+ version = "0.16.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "841d1cc9bed7f9236f321df977030373f4a4163ae1a7dbfe1a51a2c1a51d9100"
+ dependencies = [
+- "foldhash",
++ "foldhash 0.2.0",
+ ]
+ 
+ [[package]]
+@@ -2492,7 +2514,7 @@
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
+ dependencies = [
+- "foldhash",
++ "foldhash 0.2.0",
+ ]
+ 
+ [[package]]
+@@ -3459,6 +3481,15 @@
+ ]
+ 
+ [[package]]
++name = "nom"
++version = "8.0.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "df9761775871bdef83bee530e60050f7e54b1105350d6884eb0fb4f46c2f9405"
++dependencies = [
++ "memchr",
++]
++
++[[package]]
+ name = "num-conv"
+ version = "0.2.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -4011,6 +4042,16 @@
+ ]
+ 
+ [[package]]
++name = "os_pipe"
++version = "1.2.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "54a351c59c9045dfd196da7bc84279dbe6d891c2fc0bb19b988de169dd60f1c9"
++dependencies = [
++ "libc",
++ "windows-sys 0.45.0",
++]
++
++[[package]]
+ name = "pango"
+ version = "0.18.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -4098,6 +4139,8 @@
+  "tokio-tungstenite",
+  "ureq",
+  "walkdir",
++ "wayland-client",
++ "wayland-protocols-plasma",
+  "windows-sys 0.61.2",
+ ]
+ 
+@@ -4108,6 +4151,17 @@
+ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
+ 
+ [[package]]
++name = "petgraph"
++version = "0.8.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "8701b58ea97060d5e5b155d383a69952a60943f0e6dfe30b04c287beb0b27455"
++dependencies = [
++ "fixedbitset",
++ "hashbrown 0.15.5",
++ "indexmap 2.14.2",
++]
++
++[[package]]
+ name = "phf"
+ version = "0.13.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -6290,6 +6344,17 @@
+ ]
+ 
+ [[package]]
++name = "tree_magic_mini"
++version = "3.2.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b8765b90061cba6c22b5831f675da109ae5561588290f9fa2317adab2714d5a6"
++dependencies = [
++ "memchr",
++ "nom 8.0.0",
++ "petgraph",
++]
++
++[[package]]
+ name = "try-lock"
+ version = "0.2.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -7638,6 +7703,24 @@
+ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+ 
+ [[package]]
++name = "wl-clipboard-rs"
++version = "0.9.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "959c7ac3b8afde864f7a7448ac16f29b2b83350b7eccbf77fb781c3999aa6848"
++dependencies = [
++ "libc",
++ "log",
++ "os_pipe",
++ "rustix 1.1.5",
++ "thiserror 2.0.21",
++ "tree_magic_mini",
++ "wayland-backend",
++ "wayland-client",
++ "wayland-protocols",
++ "wayland-protocols-wlr",
++]
++
++[[package]]
+ name = "writeable"
+ version = "0.6.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+--- a/src/spell.rs
++++ b/src/spell.rs
+@@ -552,8 +552,13 @@
+     _target_hwnd: isize,
+     _hotkey_vk: u16,
+ ) -> Result<String, String> {
+-    let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+-    clipboard.get_text().map_err(|e| e.to_string())
++    #[cfg(target_os = "linux")]
++    return crate::spell_linux::selected_text();
++    #[cfg(not(target_os = "linux"))]
++    {
++        let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
++        clipboard.get_text().map_err(|e| e.to_string())
++    }
+ }
+ 
+ #[cfg(not(target_os = "windows"))]
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -31,6 +31,8 @@
+ mod server;
+ mod settings;
+ mod spell;
++#[cfg(target_os = "linux")]
++mod spell_linux;
+ mod sysctl;
+ mod system;
+ mod ui_theme;
+@@ -778,9 +780,14 @@
+                             }
+                         };
+                     let mut res = spell::fix_text(&spell_settings, &ai_settings, &original);
++                    #[cfg(target_os = "linux")]
++                    spell_linux::log(&format!("fixed by {}: changed={}", res.method, res.changed));
+                     if spell_settings.auto_paste && res.changed {
+-                        res.delivery_error =
+-                            spell::paste_text_windows(&res.fixed, effective_hwnd).err();
++                        #[cfg(target_os = "linux")]
++                        let delivered = spell_linux::replace_selection(&res.original, &res.fixed);
++                        #[cfg(not(target_os = "linux"))]
++                        let delivered = spell::paste_text_windows(&res.fixed, effective_hwnd);
++                        res.delivery_error = delivered.err();
+                     }
+                     res
+                 }));
+@@ -1381,7 +1388,9 @@
+                                         egui::RichText::new("Đã tự động dán vào ứng dụng")
+                                             .color(Color32::from_rgb(100, 220, 100)),
+                                     );
+-                                } else if ui.button("Dán vào ứng dụng").clicked() {
++                                } else if cfg!(not(target_os = "linux"))
++                                    && ui.button("Dán vào ứng dụng").clicked()
++                                {
+                                     let _ = spell::paste_text_windows(&res.fixed, 0);
+                                 }
+                                 if ui.button("Đóng").clicked() {
+--- /dev/null
++++ b/src/spell_linux.rs
+@@ -0,0 +1,299 @@
++//! Lấy và thay đoạn chữ đang bôi đen trên Linux (Wayland/KWin) cho tính năng Sửa chính tả.
++//!
++//! - Đọc: vùng chọn PRIMARY, không đụng tới clipboard của người dùng.
++//! - Thay: gửi phím qua `org_kde_kwin_fake_input`. Trước khi dán, chép lại vùng chọn để chắc
++//!   chắn đoạn gốc vẫn đang được bôi đen; nếu không thì chỉ để kết quả trong clipboard.
++
++use arboard::{Clipboard, GetExtLinux, LinuxClipboardKind};
++use std::thread::sleep;
++use std::time::{Duration, Instant};
++use wayland_client::globals::{GlobalListContents, registry_queue_init};
++use wayland_client::protocol::wl_registry::{self, WlRegistry};
++use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle};
++use wayland_protocols_plasma::fake_input::client::org_kde_kwin_fake_input::{
++    self, OrgKdeKwinFakeInput,
++};
++
++// Mã phím evdev: không phụ thuộc bố cục bàn phím hay bộ gõ.
++const KEY_LEFTCTRL: u32 = 29;
++const KEY_V: u32 = 47;
++const KEY_LEFTALT: u32 = 56;
++const KEY_INSERT: u32 = 110;
++
++/// Thời gian chờ clipboard và bàn phím ổn định quanh thao tác dán.
++const SETTLE: Duration = Duration::from_millis(250);
++
++const COPIED: &str = "Kết quả đã nằm trong clipboard, bấm Ctrl+V để dán.";
++
++/// Nhật ký chẩn đoán ở `~/.cache/pentakuru-spell.log`: chỉ ghi các bước và độ dài, không ghi chữ.
++pub fn log(step: &str) {
++    use std::io::Write;
++    let Some(home) = std::env::var_os("HOME") else {
++        return;
++    };
++    let path = std::path::Path::new(&home).join(".cache/pentakuru-spell.log");
++    let too_big = std::fs::metadata(&path).is_ok_and(|meta| meta.len() > 200_000);
++    let file = std::fs::OpenOptions::new()
++        .create(true)
++        .write(true)
++        .append(!too_big)
++        .truncate(too_big)
++        .open(path);
++    if let Ok(mut file) = file {
++        let now = std::time::SystemTime::now()
++            .duration_since(std::time::UNIX_EPOCH)
++            .map_or(0.0, |time| time.as_secs_f64());
++        let _ = writeln!(file, "{now:.3} {step}");
++    }
++}
++
++struct Handler;
++
++impl Dispatch<WlRegistry, GlobalListContents> for Handler {
++    fn event(
++        _: &mut Self,
++        _: &WlRegistry,
++        _: wl_registry::Event,
++        _: &GlobalListContents,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++    }
++}
++
++impl Dispatch<OrgKdeKwinFakeInput, ()> for Handler {
++    fn event(
++        _: &mut Self,
++        _: &OrgKdeKwinFakeInput,
++        _: org_kde_kwin_fake_input::Event,
++        _: &(),
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++    }
++}
++
++struct Keyboard {
++    queue: EventQueue<Handler>,
++    input: OrgKdeKwinFakeInput,
++}
++
++impl Keyboard {
++    fn connect() -> Result<Self, String> {
++        let connection = Connection::connect_to_env().map_err(|e| e.to_string())?;
++        let (globals, mut queue) =
++            registry_queue_init::<Handler>(&connection).map_err(|e| e.to_string())?;
++        let input: OrgKdeKwinFakeInput = globals
++            .bind(&queue.handle(), 4..=5, ())
++            .map_err(|e| e.to_string())?;
++        input.authenticate("PentaKuru".into(), "Sửa chính tả đoạn đang bôi đen".into());
++        queue.roundtrip(&mut Handler).map_err(|e| e.to_string())?;
++        Ok(Self { queue, input })
++    }
++
++    fn ctrl(&mut self, key: u32) -> Result<(), String> {
++        self.send(&[(KEY_LEFTCTRL, 1), (key, 1), (key, 0), (KEY_LEFTCTRL, 0)])
++    }
++
++    fn tap(&mut self, key: u32) -> Result<(), String> {
++        self.send(&[(key, 1), (key, 0)])
++    }
++
++    fn send(&mut self, keys: &[(u32, u32)]) -> Result<(), String> {
++        for (code, state) in keys {
++            self.input.keyboard_key(*code, *state);
++        }
++        self.queue
++            .roundtrip(&mut Handler)
++            .map(|_| ())
++            .map_err(|e| e.to_string())
++    }
++}
++
++/// KWin giữ lại phím Z của Alt+Z nên ứng dụng chỉ thấy Alt nhấn rồi nhả, và Firefox sẽ chuyển
++/// focus lên thanh menu. Chạm Ctrl khi Alt còn giữ để ứng dụng không coi đó là phím Alt đơn.
++fn mask_shortcut_alt() {
++    if let Ok(mut keyboard) = Keyboard::connect() {
++        let _ = keyboard.tap(KEY_LEFTCTRL);
++    }
++}
++
++pub fn selected_text() -> Result<String, String> {
++    mask_shortcut_alt();
++    let selected = Clipboard::new()
++        .and_then(|mut c| c.get().clipboard(LinuxClipboardKind::Primary).text())
++        .ok()
++        .filter(|text| !text.trim().is_empty())
++        .ok_or_else(|| "Chưa thấy chữ nào được bôi đen. Bôi đen đoạn chữ rồi bấm lại.".into());
++    log(&format!(
++        "selection: {:?} chars",
++        selected.as_ref().map(|text| text.chars().count()).ok()
++    ));
++    selected
++}
++
++/// Chỉ giữ chữ và số để so sánh. Trình soạn thảo như Notion chép kèm ký hiệu Markdown
++/// (`**đậm**`, `[chữ](liên kết)`) và xuống dòng khác với vùng chọn PRIMARY.
++fn letters(text: &str) -> String {
++    let mut plain = String::with_capacity(text.len());
++    let mut rest = text;
++    while let Some(start) = rest.find("](") {
++        plain.push_str(&rest[..start]);
++        rest = &rest[start + 2..];
++        rest = rest.find(')').map_or("", |end| &rest[end + 1..]);
++    }
++    plain.push_str(rest);
++    plain.retain(char::is_alphanumeric);
++    plain
++}
++
++/// AI cắt khoảng trắng hai đầu; giữ lại để đoạn thay vào không dính với chữ bên cạnh.
++fn keep_edges(original: &str, fixed: &str) -> String {
++    let body = original.trim();
++    if body.is_empty() {
++        return fixed.to_owned();
++    }
++    let start = original.len() - original.trim_start().len();
++    let end = start + body.len();
++    format!("{}{}{}", &original[..start], fixed.trim(), &original[end..])
++}
++
++/// Thay đoạn đang bôi đen bằng bản đã sửa.
++pub fn replace_selection(original: &str, fixed: &str) -> Result<(), String> {
++    let result = try_replace_selection(original, fixed);
++    log(&format!("replace: {result:?}"));
++    result
++}
++
++fn try_replace_selection(original: &str, fixed: &str) -> Result<(), String> {
++    let fixed = keep_edges(original, fixed);
++    if fixed == original {
++        return Ok(());
++    }
++    let mut clipboard = Clipboard::new().map_err(|e| format!("Không mở được clipboard: {e}"))?;
++    let put = |clipboard: &mut Clipboard| {
++        clipboard
++            .set_text(fixed.as_str())
++            .map_err(|e| format!("Không ghi được clipboard: {e}"))
++    };
++    put(&mut clipboard)?;
++    let mut keyboard =
++        Keyboard::connect().map_err(|e| format!("Không tự dán được ({e}). {COPIED}"))?;
++
++    // Thử vài lần vì người dùng có thể còn đang giữ phím Alt của phím tắt.
++    // Ctrl+Insert thay cho Ctrl+C: trong terminal Ctrl+C sẽ dừng lệnh đang chạy.
++    let expected = letters(original);
++    let mut still_selected = false;
++    'attempts: for attempt in 0..4 {
++        sleep(Duration::from_millis(150));
++        // Focus có thể đang ở thanh menu do phím Alt: chạm Alt để trả lại ô soạn thảo,
++        // lần sau chạm lại để hoàn nguyên nếu không phải vậy.
++        if attempt >= 2 {
++            let _ = keyboard.tap(KEY_LEFTALT);
++            sleep(Duration::from_millis(80));
++        }
++        keyboard
++            .ctrl(KEY_INSERT)
++            .map_err(|e| format!("Không tự dán được ({e}). {COPIED}"))?;
++        let started = Instant::now();
++        while started.elapsed() < Duration::from_millis(350) {
++            sleep(Duration::from_millis(25));
++            // Khác bản vừa đặt vào clipboard nghĩa là ứng dụng đã thật sự chép vùng chọn.
++            if clipboard
++                .get_text()
++                .is_ok_and(|text| text != fixed && letters(&text) == expected)
++            {
++                still_selected = true;
++                log(&format!("copy attempt {attempt}: matches"));
++                break 'attempts;
++            }
++        }
++        let seen = clipboard.get_text().ok();
++        log(&format!(
++            "copy attempt {attempt}: no match (clipboard {:?} chars, still ours: {}, wanted {})",
++            seen.as_ref().map(|text| text.chars().count()),
++            seen.as_deref() == Some(fixed.as_str()),
++            original.chars().count()
++        ));
++    }
++    // Ứng dụng nặng như Slack ghi clipboard nhiều đợt và cần thời gian để biết clipboard đã đổi
++    // chủ; dán quá sớm sẽ dán lại chính đoạn cũ. Chờ bản đã sửa nằm yên rồi mới dán.
++    if still_selected {
++        sleep(SETTLE);
++    }
++    put(&mut clipboard)?;
++    if !still_selected {
++        return Err(format!("Đoạn chữ không còn được bôi đen. {COPIED}"));
++    }
++    let deadline = Instant::now() + Duration::from_secs(2);
++    let mut steady_since = Instant::now();
++    while steady_since.elapsed() < SETTLE {
++        sleep(Duration::from_millis(25));
++        if clipboard.get_text().is_ok_and(|text| text == fixed) {
++            continue;
++        }
++        if Instant::now() > deadline {
++            return Err("Ứng dụng khác liên tục thay đổi clipboard nên chưa dán được. Bấm Sao chép kết quả rồi dán thủ công.".into());
++        }
++        log("clipboard changed while settling, writing again");
++        put(&mut clipboard)?;
++        steady_since = Instant::now();
++    }
++    keyboard
++        .ctrl(KEY_V)
++        .map_err(|e| format!("Không tự dán được ({e}). {COPIED}"))?;
++    log("paste key sent");
++    // Ngắt bàn phím ảo ngay sau khi gửi có thể làm ứng dụng bỏ mất phím vừa nhận.
++    sleep(SETTLE);
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn keeps_whitespace_around_the_selection() {
++        assert_eq!(keep_edges(" chinh ta \n", "chính tả"), " chính tả \n");
++        assert_eq!(keep_edges("chinh ta", "chính tả"), "chính tả");
++        assert_eq!(keep_edges("  ", "x"), "x");
++    }
++
++    /// Thử thật trên desktop: cần một ô soạn thảo đang có focus, trong đó có chữ "chinh ta".
++    #[test]
++    #[ignore = "gửi phím thật tới cửa sổ đang mở"]
++    fn live_replace_selection() {
++        const KEY_A: u32 = 30;
++        Keyboard::connect().unwrap().ctrl(KEY_A).unwrap();
++        sleep(Duration::from_millis(300));
++        let original = selected_text().unwrap();
++        println!("PRIMARY {original:?}");
++        // PK_ALT=lone: ứng dụng thấy Alt đơn; PK_ALT=masked: PentaKuru kịp chạm Ctrl.
++        if let Ok(mode) = std::env::var("PK_ALT") {
++            let mut keyboard = Keyboard::connect().unwrap();
++            keyboard.send(&[(KEY_LEFTALT, 1)]).unwrap();
++            sleep(Duration::from_millis(60));
++            if mode == "masked" {
++                mask_shortcut_alt();
++            }
++            keyboard.send(&[(KEY_LEFTALT, 0)]).unwrap();
++            sleep(Duration::from_millis(500));
++        }
++        assert!(original.contains("chinh ta"));
++        let result = replace_selection(&original, &original.replace("chinh ta", "chính tả"));
++        sleep(Duration::from_millis(300));
++        result.unwrap();
++        // Không còn bôi đen: không được dán thêm lần nữa.
++        assert!(replace_selection(&original, "KHÔNG ĐƯỢC DÁN").is_err());
++    }
++
++    #[test]
++    fn matches_the_selection_despite_editor_markup() {
++        assert_eq!(
++            letters("**Nguyên nhân:** lỗi\n\n- [tài liệu](https://a.vn/x_(1)) x"),
++            letters("Nguyên nhân: lỗi\ntài liệu) x")
++        );
++        assert_ne!(letters("lỗi chính tả"), letters("lỗi chinh ta"));
++        assert_eq!(letters("a [b](chưa đóng"), "ab");
++    }
++}

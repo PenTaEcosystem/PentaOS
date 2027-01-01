@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Gửi lệnh mở khung cho PentaKuru (gán vào phím tắt toàn cục KDE: Alt+A/S/Z/N/T/Q).
+#   pentakuru-action ai|search|notes|fix_text|translate|settings
+# Trên Wayland, KWin xử lý phím tắt toàn cục trước mọi ứng dụng, nên lệnh luôn được ưu tiên.
+a="${1:?ai|search|notes|fix_text|translate|settings}"
+send() { curl -fsS -m 3 -X POST http://127.0.0.1:3899/api/action -d "{\"action\":\"$a\"}" >/dev/null 2>&1; }
+send && exit 0
+# PentaKuru chưa chạy: mở rồi thử lại
+pgrep -x pentakuru >/dev/null || setsid -f "$HOME/.local/bin/pentakuru-launch" >/dev/null 2>&1
+for i in $(seq 30); do sleep 0.5; send && exit 0; done
+exit 1

@@ -1,0 +1,9 @@
+[Unit]
+Description=PentaOS tự cập nhật (Penta Store, app, báo bản mới của bộ doanh nghiệp)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/pentaos-shell/bin/penta-update
+Nice=10
+IOSchedulingClass=idle

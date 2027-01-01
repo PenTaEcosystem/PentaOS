@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=PentaFlow
+Comment=Thiết kế Agent Flow bằng sơ đồ, AI tạo và sửa flow giúp
+Exec=penta-flow
+Icon=penta-flow
+Categories=Office;Development;
+X-PentaApp=true

@@ -1,0 +1,10 @@
+{
+    "KPackageStructure": "Plasma/LookAndFeel",
+    "KPlugin": {
+        "Category": "",
+        "Description": "PentaOS (nền tối)",
+        "Id": "org.pentaos.desktop",
+        "License": "GPLv2+",
+        "Name": "PentaOS"
+    }
+}

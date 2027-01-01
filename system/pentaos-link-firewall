@@ -1,0 +1,23 @@
+#!/bin/bash
+# Bật/tắt cổng kết nối điện thoại PentaOS (dịch vụ firewalld "pentaos-link", 3911/tcp),
+# CHỈ cho mạng riêng: mạng nhà (192.168/16, 10/8, 172.16/12) và Tailscale (100.64/10).
+# Chạy bằng root qua pkexec (quy tắc polkit vn.pentaos.link-firewall), gọi từ PentaAI → Cài đặt.
+set -u
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+NETS="192.168.0.0/16 10.0.0.0/8 172.16.0.0/12 100.64.0.0/10"
+case "${1:-}" in
+    on)  op=--add-rich-rule ;;
+    off) op=--remove-rich-rule ;;
+    *)   echo "dùng: $0 on|off" >&2; exit 2 ;;
+esac
+firewall-cmd --state >/dev/null 2>&1 || { echo "firewalld không chạy: không cần mở cổng"; exit 0; }
+# dòng vùng có dạng "public (default)": lấy chữ đầu
+zones=$( { firewall-cmd --get-active-zones | grep -v '^[[:space:]]' | awk '{print $1}'; firewall-cmd --get-default-zone; } | sort -u)
+# Gộp mọi quy tắc vào một lệnh cho mỗi vùng (firewall-cmd khởi động chậm)
+args=()
+for n in $NETS; do args+=("$op=rule family=ipv4 source address=$n service name=pentaos-link accept"); done
+for z in $zones; do
+    firewall-cmd -q --zone="$z" "${args[@]}" 2>/dev/null || true
+    firewall-cmd -q --permanent --zone="$z" "${args[@]}" 2>/dev/null || true
+done
+echo "pentaos-link: $1 ($zones)"

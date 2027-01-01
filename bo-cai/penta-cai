@@ -1,0 +1,80 @@
+#!/bin/bash
+# PentaOS: xóa một ổ và cài PentaOS lên đó, chép từ ổ PentaOS đang cắm. Do penta-bo-cai-may gọi.
+# Vào: PENTA_O, PENTA_TEN, PENTA_TEN_MAY, PENTA_MUI_GIO, PENTA_TAI_KHOAN; mật khẩu ở dòng đầu của stdin.
+# Ra: "@ <phần trăm> <bước>" hoặc "! <lỗi>". Chi tiết ghi ở /run/penta-bo-cai/nhat-ky.txt
+set -Eeuo pipefail
+exec 3>&1 1>&2          # kênh 3 báo tiến độ, còn lại mọi lệnh in vào nhật ký
+GOC=/run/rootfsbase; T=/run/penta-bo-cai/dich; O=$PENTA_O; U=$PENTA_TAI_KHOAN
+# Những thứ chỉ dành cho ổ mang đi, không được có trên máy đã cài
+CHI_O_MANG_DI=(/etc/penta /usr/local/lib/penta-bo-cai /etc/systemd/system/penta-bo-cai.service "/etc/systemd/system/*.wants/penta-bo-cai.service"
+    /usr/share/wayland-sessions/penta-bo-cai.desktop /etc/dracut.conf.d/penta-bo-cai.conf)
+IFS= read -r MK
+CUOI=""; buoc() { [ "$1 $2" = "$CUOI" ] || { CUOI="$1 $2"; echo "@ $CUOI" >&3; }; }
+loi() { echo "! $1" >&3; trap - ERR; exit 1; }
+don() { sync; umount -R "$T" 2>/dev/null || true; }
+trap don EXIT
+trap 'echo "dừng ở dòng $LINENO: $BASH_COMMAND"; loi "Lỗi trong lúc: $BUOC. Ổ đã chọn chưa dùng được, hãy cài lại."' ERR
+BUOC="kiểm tra ổ"; buoc 1 "Kiểm tra ổ đĩa"
+NGUON=$(findmnt -nro SOURCE "$GOC"); NGUON=$(lsblk -ndo PKNAME "${NGUON%%[*}")
+[ -n "$NGUON" ] && [ "$(lsblk -ndo TYPE "$O")" = disk ] && [ "$O" != "/dev/$NGUON" ] || loi "Ổ này không cài được."
+[ -z "$(lsblk -nro MOUNTPOINTS "$O" | tr -d '\n ')" ] || loi "Ổ này đang được mở."
+OG=$(cat /etc/penta/o-goc 2>/dev/null || true)
+[ -z "$OG" ] || ! lsblk -nro UUID "$O" | grep -qxF "$OG" || loi "Đây là ổ gốc của PentaOS, không được xóa."
+! smartctl -H "$O" | grep -qE 'result: FAILED|Health Status: *BAD' || loi "Ổ này báo sắp hỏng, không nên cài lên đó."
+DUNG=$(df -B1 --output=used "$GOC" | tail -1)
+[ "$(blockdev --getsize64 "$O")" -gt $((DUNG + 12 * 1024**3)) ] || loi "Ổ này không đủ chỗ."
+
+BUOC="chia ổ"; buoc 3 "Xóa ổ và chia lại"
+mapfile -t CU < <(lsblk -nrpo PATH "$O" | tac)
+wipefs -af "${CU[@]}"
+sfdisk --wipe always --wipe-partitions always "$O" <<< $'label: gpt\nsize=2GiB, type=U, name=PentaOS-EFI\ntype=L, name=PentaOS'
+udevadm settle
+mapfile -t P < <(lsblk -nrpo PATH,TYPE "$O" | awk '$2=="part"{print $1}')
+[ "${#P[@]}" = 2 ]
+mkfs.vfat -F32 -n PENTA-EFI "${P[0]}"
+mkfs.ext4 -qF -L PentaOS "${P[1]}"
+udevadm settle
+UE=$(blkid -s UUID -o value "${P[0]}"); UR=$(blkid -s UUID -o value "${P[1]}")
+[ -n "$UE" ] && [ -n "$UR" ]
+mkdir -p "$T"; mount -o noatime "${P[1]}" "$T"
+mkdir -p "$T/efi"; mount -o fmask=0137,dmask=0027 "${P[0]}" "$T/efi"
+
+BUOC="chép PentaOS"; buoc 5 "Chép PentaOS vào máy"
+BO=(); for f in "${CHI_O_MANG_DI[@]}" "/dev/*" "/proc/*" "/sys/*" "/run/*" "/tmp/*" "/var/tmp/*" "/mnt/*" "/media/*" "/efi/*" /lost+found \
+    "/var/log/journal/*" /var/lib/systemd/random-seed /etc/machine-id /etc/fstab /etc/kernel/cmdline "/etc/pacman.d/gnupg/*"; do BO+=("--exclude=$f"); done
+rsync -aAXHx --numeric-ids --no-inc-recursive --info=progress2 "${BO[@]}" "$GOC/" "$T/" | stdbuf -oL tr '\r' '\n' |
+    while IFS= read -r d; do [[ $d =~ ([0-9]+)% ]] && buoc $((5 + BASH_REMATCH[1] * 70 / 100)) "Chép PentaOS vào máy"; :; done
+
+BUOC="thiết lập máy"; buoc 76 "Đặt tên, mật khẩu và múi giờ"
+tr -d - < /proc/sys/kernel/random/uuid > "$T/etc/machine-id"; chmod 444 "$T/etc/machine-id"
+printf 'UUID=%s  /efi  vfat  fmask=0137,dmask=0027  0 2\nUUID=%s  /  ext4  noatime  0 1\n' "$UE" "$UR" > "$T/etc/fstab"
+# bỏ hai tham số dùng thử, gắn ổ để ghi được: máy đã cài không bao giờ tự xóa gì
+sed -E "s/ ?(rd\.overlay|penta\.dungthu)=[^ ]*//g; s/(^| )ro( |$)/\1rw\2/; s/root=UUID=[^ ]*/root=UUID=$UR/" "$GOC/etc/kernel/cmdline" > "$T/etc/kernel/cmdline"
+grep -q "root=UUID=$UR" "$T/etc/kernel/cmdline"; ! grep -qE 'overlay|dungthu' "$T/etc/kernel/cmdline" || false
+echo "$PENTA_TEN_MAY" > "$T/etc/hostname"
+ln -sfn "/usr/share/zoneinfo/$PENTA_MUI_GIO" "$T/etc/localtime"
+arch-chroot "$T" usermod -c "$PENTA_TEN" "$U"
+printf '%s:%s\n' "$U" "$MK" | arch-chroot "$T" chpasswd; unset MK
+arch-chroot "$T" passwd -S "$U" | grep -q "^$U P"
+
+buoc 79 "Tạo khóa kiểm tra phần mềm cho máy này"
+arch-chroot "$T" bash -c 'pacman-key --init && pacman-key --populate; r=$?; gpgconf --homedir /etc/pacman.d/gnupg --kill all; exit $r' ||
+    echo "LƯU Ý: chưa tạo được khóa pacman"
+
+BUOC="tạo bộ khởi động"; buoc 82 "Tạo bộ khởi động (vài phút)"
+arch-chroot "$T" bootctl install --esp-path=/efi || arch-chroot "$T" bootctl install --variables=no --esp-path=/efi
+install -m644 "$GOC/usr/local/lib/penta-bo-cai/loader.conf" "$T/efi/loader/loader.conf"
+arch-chroot "$T" reinstall-kernels
+
+BUOC="kiểm tra lại"; buoc 96 "Kiểm tra lại"
+ID=$(cat "$T/etc/machine-id"); N=0
+for k in "$T"/usr/lib/modules/*/vmlinuz; do
+    v=$(basename "$(dirname "$k")"); N=$((N + 1))
+    cmp "$k" "$T/efi/$ID/$v/linux"
+    lsinitrd "$T/efi/$ID/$v/initrd" > /dev/null
+    grep -q "root=UUID=$UR" "$T/efi/loader/entries/$ID-$v.conf"
+    ! grep -qE 'overlay|dungthu' "$T/efi/loader/entries/$ID-$v.conf" || false
+done
+[ "$N" -gt 0 ]; [ -s "$T/efi/EFI/BOOT/BOOTX64.EFI" ]
+[ ! -e "$T/etc/penta" ]; [ ! -e "$T/usr/local/lib/penta-bo-cai" ]
+buoc 99 "Ghi nốt xuống ổ"; sync; umount -R "$T"

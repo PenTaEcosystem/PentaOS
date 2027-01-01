@@ -1,0 +1,14 @@
+{
+    "KPlugin": {
+        "Id": "pentaos-placement",
+        "Name": "PentaOS Placement",
+        "Description": "Gắn các khung phụ của PentaKuru vào khối 3D",
+        "Authors": [{ "Name": "PentaOS" }],
+        "License": "GPL-3.0",
+        "Version": "1.0",
+        "EnabledByDefault": true
+    },
+    "X-Plasma-API": "javascript",
+    "X-Plasma-MainScript": "code/main.js",
+    "KPackageStructure": "KWin/Script"
+}

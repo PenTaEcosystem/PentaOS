@@ -1,0 +1,14 @@
+{
+    "KPlugin": {
+        "Id": "org.pentaos.dock",
+        "Name": "PentaOS Dock",
+        "Description": "Dock chỉ hiện 5 app dùng nhiều nhất",
+        "Icon": "pentaai",
+        "Category": "Windows and Tasks",
+        "Authors": [{ "Name": "PentaOS" }],
+        "License": "GPL-3.0",
+        "Version": "1.0"
+    },
+    "KPackageStructure": "Plasma/Applet",
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

@@ -1,0 +1,71 @@
+#!/bin/bash
+# PentaOS: thiết lập lần đầu, hiện trước màn hình đăng nhập. Người nhận máy tự đặt mật khẩu của họ.
+#   penta-lan-dau            systemd gọi khi có /etc/penta/lan-dau (trong đó là tên tài khoản)
+#   penta-lan-dau --dat-lai  đưa ổ này về trạng thái "máy mới" trước khi giao (chỉ chạy trên ổ có /etc/penta/o-mang-di)
+set -u
+export LC_ALL=C.UTF-8      # để A-Z chỉ gồm chữ không dấu
+R=${PENTA_ROOT:-}; CO=$R/etc/penta/lan-dau
+
+if [ "${1:-}" = --dat-lai ]; then
+    [ "$EUID" = 0 ] || { echo "Cần chạy bằng sudo"; exit 1; }
+    [ -f "$R/etc/penta/o-mang-di" ] || { echo "DỪNG: đây không phải ổ mang đi, không khóa mật khẩu máy này."; exit 1; }
+    U=$(cat "$R/etc/penta/o-mang-di"); H=$(getent passwd "$U" | cut -d: -f6); [ -d "$H" ] || exit 1
+    echo "Sẽ khóa mật khẩu của $U, xóa Wi-Fi và ví mật khẩu. Lần mở máy sau sẽ hỏi mật khẩu mới."
+    echo "KHÔNG tự xóa tài khoản đã đăng nhập trong trình duyệt và ứng dụng."
+    read -rp "Gõ MAYMOI để đồng ý: " a; [ "$a" = MAYMOI ] || { echo "Đã hủy"; exit 1; }
+    echo "$U" > "$CO" || exit 1
+    usermod -p '!*' "$U" || { rm -f "$CO"; exit 1; }
+    rm -rf "$R/etc/NetworkManager/system-connections/"* "$H/.local/share/kwalletd" "$H/.bash_history"
+    echo "Xong. Tắt máy rồi giao ổ."; exit 0
+fi
+
+[ -f "$CO" ] || exit 0
+U=$(head -1 "$CO"); id "$U" >/dev/null || exit 1
+trap '' INT QUIT TSTP
+printf '\033[?25h'
+man() { printf '\033[2J\033[H\n  PentaOS  |  Bước %s/4\n\n' "$1"; }
+hoi() { IFS= read -r -p "  $1" TL || exit 1; }
+
+man 1
+echo "  Chào mừng bạn đến với PentaOS."
+echo "  Chỉ cần trả lời vài câu, sau đó màn hình đăng nhập sẽ hiện ra."; echo
+while :; do
+    hoi "Tên của bạn (gõ không dấu): "
+    [[ $TL =~ ^[A-Za-z0-9][A-Za-z0-9\ ._-]{0,39}$ ]] && usermod -c "$TL" "$U" && break
+    echo "  Chỉ dùng chữ không dấu, số và dấu cách."
+done
+
+man 2
+echo "  Tạo mật khẩu. Mật khẩu này dùng để đăng nhập, mở khóa màn hình,"
+echo "  và khi máy hỏi quyền quản trị (sudo) lúc cài hoặc gỡ phần mềm."
+echo "  Ít nhất 8 ký tự, không dấu. Lúc gõ màn hình không hiện gì là bình thường."; echo
+while :; do
+    IFS= read -rs -p "  Mật khẩu mới: " P || exit 1; echo
+    if [ "${#P}" -lt 8 ]; then echo "  Ngắn quá, cần ít nhất 8 ký tự."; continue; fi
+    if LC_ALL=C grep -q '[^ -~]' <<< "$P"; then echo "  Mật khẩu chỉ dùng chữ không dấu, số và ký hiệu."; continue; fi
+    IFS= read -rs -p "  Gõ lại lần nữa: " P2 || exit 1; echo
+    if [ "$P" != "$P2" ]; then echo "  Hai lần gõ chưa giống nhau, làm lại nhé."; continue; fi
+    printf '%s:%s\n' "$U" "$P" | chpasswd && break
+    echo "  Chưa đặt được mật khẩu, thử lại."
+done
+unset P P2
+
+man 3
+while :; do
+    hoi "Tên máy, Enter để dùng PentaOS: "; TL=${TL:-PentaOS}
+    [[ $TL =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]] && break
+    echo "  Chỉ dùng chữ không dấu, số và dấu gạch nối."
+done
+echo "$TL" > "$R/etc/hostname"; [ -n "$R" ] || echo "$TL" > /proc/sys/kernel/hostname
+
+man 4
+while :; do
+    hoi "Múi giờ, Enter để dùng Asia/Ho_Chi_Minh: "; TL=${TL:-Asia/Ho_Chi_Minh}
+    [[ $TL =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ ]] && [ -f "/usr/share/zoneinfo/$TL" ] && break
+    echo "  Không có múi giờ này. Ví dụ: Asia/Tokyo, Europe/Paris."
+done
+ln -sfn "/usr/share/zoneinfo/$TL" "$R/etc/localtime"
+
+rm -f "$CO"; sync
+printf '\033[2J\033[H\n  Xong rồi! Đăng nhập bằng mật khẩu vừa tạo, rồi chọn Wi-Fi ở góc màn hình.\n'
+sleep "${PENTA_CHO:-4}"

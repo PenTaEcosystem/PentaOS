@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0b0d10">
+<title>PentaAI</title>
+<style>
+  :root { --bg:#0b0d10; --panel:#15181d; --line:#262b33; --text:#e9edf2; --muted:#8a94a3; --accent:#f2f2f2; --on-accent:#0b0d10; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text);
+    font:16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { display:flex; flex-direction:column; }
+  header { display:flex; align-items:center; gap:10px; padding:14px 16px calc(10px);
+    padding-top:max(14px, env(safe-area-inset-top)); border-bottom:1px solid var(--line); }
+  header b { font-size:17px; letter-spacing:.3px; }
+  #st { margin-left:auto; display:flex; align-items:center; gap:6px; color:var(--muted); font-size:13px; }
+  #dot { width:8px; height:8px; border-radius:50%; background:#666; }
+  #dot.on { background:#f2f2f2; box-shadow:0 0 8px rgba(242,242,242,.7); }
+  #dot.off { background:#e5534b; }
+  #new { background:none; border:1px solid var(--line); color:var(--muted); border-radius:8px;
+    padding:4px 10px; font-size:13px; }
+  /* nằm trong khung làm việc của màn hình chính: thanh trên đã có ở ngoài */
+  body.embed header { padding-top:8px; padding-bottom:8px; }
+  body.embed header > b { display:none; }
+  #hist { background:none; border:0; color:var(--text); font-size:20px; padding:0 4px; }
+  #drawer { position:fixed; inset:0; background:rgba(0,0,0,.5); display:none; z-index:5; }
+  #drawer.on { display:block; }
+  #drawer > div { position:absolute; inset:0 18% 0 0; background:var(--panel); border-right:1px solid var(--line);
+    overflow-y:auto; padding:14px 0; }
+  #drawer h3 { margin:4px 16px 10px; font-size:15px; color:var(--muted); font-weight:600; }
+  .ci { padding:11px 16px; border-bottom:1px solid var(--line); }
+  .ci b { display:block; font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .ci span { color:var(--muted); font-size:12px; }
+  .ci.cur { background:#1d2430; }
+  main { flex:1; overflow-y:auto; padding:16px; display:flex; flex-direction:column; gap:12px; }
+  .m { max-width:88%; padding:10px 14px; border-radius:16px; white-space:pre-wrap; word-wrap:break-word; }
+  .u { align-self:flex-end; background:var(--accent); color:var(--on-accent); border-bottom-right-radius:4px; }
+  .a { align-self:flex-start; background:var(--panel); border:1px solid var(--line); border-bottom-left-radius:4px; }
+  .a pre { background:#0d1015; border:1px solid var(--line); border-radius:8px; padding:8px;
+    overflow-x:auto; white-space:pre; font-size:13px; margin:6px 0; }
+  .a code { font-family: ui-monospace, monospace; font-size:.92em; }
+  .wait { color:var(--muted); font-style:italic; }
+  #empty { margin:auto; text-align:center; color:var(--muted); }
+  #empty b { display:block; color:var(--text); font-size:22px; margin-bottom:6px; }
+  form { display:flex; gap:8px; padding:10px 12px; padding-bottom:max(10px, env(safe-area-inset-bottom));
+    border-top:1px solid var(--line); background:var(--bg); }
+  textarea { flex:1; resize:none; max-height:140px; background:var(--panel); color:var(--text);
+    border:1px solid var(--line); border-radius:20px; padding:10px 14px; font:inherit; outline:none; }
+  textarea:focus { border-color:var(--accent); }
+  button.send { width:44px; height:44px; align-self:flex-end; border:0; border-radius:50%;
+    background:var(--accent); color:var(--on-accent); font-size:20px; }
+  button.send:disabled { opacity:.4; }
+  /* Agent Flow */
+  #fl { background:none; border:1px solid var(--line); color:var(--text); border-radius:8px; padding:4px 10px; font-size:13px; }
+  #flow { position:fixed; inset:0; background:var(--bg); display:none; flex-direction:column; z-index:6; }
+  #flow.on { display:flex; }
+  #flow .top { display:flex; align-items:center; gap:10px; padding:12px 16px; padding-top:max(12px, env(safe-area-inset-top));
+    border-bottom:1px solid var(--line); }
+  #flow .top b { font-size:17px; flex:1; }
+  #flow .x { background:none; border:0; color:var(--muted); font-size:22px; padding:0 4px; }
+  #fbody { flex:1; overflow-y:auto; padding:14px 16px 24px; }
+  .sec { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.06em; margin:14px 0 8px; }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; }
+  .chip { border:1px solid var(--line); background:var(--panel); border-radius:14px; padding:9px 12px; font-size:14px; }
+  .chip small { display:block; color:var(--muted); font-size:12px; margin-top:2px; }
+  .chip.on { border-color:var(--accent); background:#1d2430; }
+  .btn { border:1px solid var(--line); background:var(--panel); color:var(--text); border-radius:20px; padding:10px 18px; font:inherit; }
+  .btn.main { background:var(--accent); color:var(--on-accent); border-color:var(--accent); font-weight:600; }
+  .btn:disabled { opacity:.4; }
+  #ftask { width:100%; min-height:90px; border-radius:14px; margin:10px 0; }
+  .step { border:1px solid var(--line); border-radius:14px; padding:10px 12px; margin-bottom:8px; background:var(--panel); }
+  .step .h { display:flex; gap:8px; align-items:center; }
+  .step .h span { margin-left:auto; color:var(--muted); font-size:12px; }
+  .step .o { margin-top:8px; white-space:pre-wrap; word-wrap:break-word; font-size:14px; }
+  .step .o pre { white-space:pre; overflow-x:auto; }
+  .wf { display:flex; align-items:center; gap:12px; padding:10px 0; border-bottom:1px solid var(--line); }
+  .wf span { flex:1; min-width:0; } .wf b { display:block; font-weight:500; }
+  .wf small { display:block; color:var(--muted); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .wf input { width:22px; height:22px; accent-color:var(--accent); flex:none; }
+  .achoice { display:block; width:100%; text-align:left; border-radius:14px; margin-top:8px; }
+  .achoice small { display:block; color:var(--muted); font-size:12px; margin-top:2px; }
+  .wt { padding:8px 0 12px; } .wt textarea { width:100%; border-radius:12px; margin-bottom:8px; }
+  .run { padding:10px 0; border-bottom:1px solid var(--line); }
+  .run b { display:block; font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .run span { color:var(--muted); font-size:12px; }
+  .muted { color:var(--muted); font-size:14px; }
+</style>
+</head>
+<body>
+<header>
+  <button id="hist" aria-label="Lịch sử">☰</button>
+  <b>PentaAI</b>
+  <div id="st"><span id="dot"></span><span id="stt">đang nối…</span></div>
+  <button id="fl" title="Agent Flow: giao việc cho agent">⛓ Flow</button>
+  <button id="new" title="Cuộc trò chuyện mới">Mới</button>
+</header>
+<div id="flow"><div class="top"><b id="ftitle">Agent Flow</b><button class="x" id="fx" aria-label="Đóng">✕</button></div>
+  <div id="fbody"></div></div>
+<div id="drawer"><div><h3>Lịch sử chung với máy tính</h3><div id="list"></div></div></div>
+<main id="log"><div id="empty"><b>Hỏi PentaAI</b>Dùng AI của máy tính, không cần đăng nhập.</div></main>
+<form id="f">
+  <textarea id="q" rows="1" placeholder="Nhắn cho PentaAI…" enterkeyhint="send"></textarea>
+  <button class="send" id="go" aria-label="Gửi">➤</button>
+</form>
+<script>
+"use strict";
+// Mã ghép nối đến sau dấu # (không gửi lên mạng), lưu vào máy rồi xóa khỏi thanh địa chỉ.
+const h = new URLSearchParams(location.hash.slice(1));
+if (h.get("t")) { localStorage.setItem("pp.token", h.get("t")); history.replaceState(null, "", location.pathname + location.search); }
+if (new URLSearchParams(location.search).get("e")) document.body.classList.add("embed");
+const TOKEN = localStorage.getItem("pp.token") || "";
+const S = { session: localStorage.getItem("pp.session") || "", chat: localStorage.getItem("pp.chat") || "",
+            msgs: JSON.parse(localStorage.getItem("pp.msgs") || "[]") };
+const $ = id => document.getElementById(id);
+
+function save() {
+  localStorage.setItem("pp.session", S.session);
+  localStorage.setItem("pp.chat", S.chat);
+  localStorage.setItem("pp.msgs", JSON.stringify(S.msgs.slice(-200)));
+}
+function esc(s) { return s.replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+function md(s) {
+  return esc(s)
+    .replace(/```[\w-]*\n?([\s\S]*?)```/g, (_, c) => "<pre><code>" + c + "</code></pre>")
+    .replace(/`([^`\n]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>");
+}
+function add(role, text, cls) {
+  $("empty") && $("empty").remove();
+  const d = document.createElement("div");
+  d.className = "m " + role + (cls ? " " + cls : "");
+  if (role === "a") d.innerHTML = md(text); else d.textContent = text;
+  $("log").appendChild(d);
+  $("log").scrollTop = $("log").scrollHeight;
+  return d;
+}
+async function api(path, body) {
+  const r = await fetch(path, { method: body ? "POST" : "GET",
+    headers: { "X-Penta-Token": TOKEN, "Content-Type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+  return j;
+}
+function render() {
+  $("log").innerHTML = S.msgs.length ? "" : '<div id="empty"><b>Hỏi PentaAI</b>Dùng AI của máy tính, không cần đăng nhập.</div>';
+  S.msgs.forEach(m => add(m.r, m.t));
+}
+// Mở một đoạn chat từ kho chung (có thể đã viết tiếp trên máy tính).
+async function openChat(id) {
+  const c = await api("/api/chat?id=" + encodeURIComponent(id));
+  S.chat = c.id; S.session = c.session;
+  S.msgs = c.messages.map(m => ({ r: m.who === "user" ? "u" : "a", t: m.body }));
+  save(); render();
+}
+function ago(t) {
+  const m = Math.round((Date.now() - t) / 60000);
+  return m < 1 ? "vừa xong" : m < 60 ? m + " phút trước" : m < 1440 ? Math.round(m / 60) + " giờ trước"
+       : new Date(t).toLocaleDateString("vi-VN");
+}
+async function showList() {
+  $("drawer").className = "on"; $("list").innerHTML = '<div class="ci"><span>Đang tải…</span></div>';
+  try {
+    const l = await api("/api/chats");
+    $("list").innerHTML = "";
+    l.forEach(c => {
+      const d = document.createElement("div");
+      d.className = "ci" + (c.id === S.chat ? " cur" : "");
+      d.innerHTML = "<b></b><span></span>";
+      d.firstChild.textContent = c.title || "(không tên)";
+      d.lastChild.textContent = (c.title || "").startsWith("📱") ? "Điện thoại · " + ago(c.updated) : "Máy tính · " + ago(c.updated);
+      d.onclick = () => { $("drawer").className = ""; openChat(c.id).catch(e => add("a", "Không mở được: " + e.message, "wait")); };
+      $("list").appendChild(d);
+    });
+    if (!l.length) $("list").innerHTML = '<div class="ci"><span>Chưa có đoạn chat nào.</span></div>';
+  } catch (e) { $("list").innerHTML = '<div class="ci"><span>Không tải được: ' + esc(e.message) + "</span></div>"; }
+}
+let synced = false;
+async function ping() {
+  try {
+    const j = await api("/api/ping");
+    $("dot").className = "on"; $("stt").textContent = "Đã nối " + j.pc;
+    if (!synced && S.chat) { synced = true; openChat(S.chat).catch(() => {}); }
+  } catch (e) {
+    $("dot").className = "off";
+    $("stt").textContent = TOKEN ? "Máy tính chưa sẵn sàng" : "Chưa ghép nối";
+  }
+}
+function say(t) { add("a", t); S.msgs.push({ r: "a", t: t.replace(/\*\*/g, "") }); save(); }
+// Làm một việc trên điện thoại (do AI máy tính yêu cầu hoặc lệnh nhanh). Trả về câu báo kết quả.
+function phoneAct(a) {
+  const P = window.PentaOS;
+  if (!P) return "";
+  if (a.open) { const n = P.open(a.open); return n ? "Đã mở **" + n + "**." : ""; }
+  if (a.remove && P.uninstall) {
+    const n = P.uninstall(a.remove);
+    if (!n) return "";
+    return n[0] === "!" ? "**" + n.slice(1) + "** là app hệ thống, không gỡ được." : "Đang gỡ **" + n + "**: bấm **OK** trên hộp hỏi của Android.";
+  }
+  if (a.close && P.close) {
+    const n = P.close(a.close);
+    if (a.close === "*") return "Đã đóng app chạy ngầm (" + n + " app), giải phóng RAM.";
+    return n ? "Đã đóng **" + n + "** chạy ngầm." : "";
+  }
+  if (a.cache === "*" && P.cache) {
+    const n = P.cache("*");
+    return n === "ok" ? "Đã đóng app chạy ngầm. Bấm **OK** trên hộp hỏi của Android để xóa cache của mọi app."
+      : n === "perm" ? "Lần đầu cần cấp quyền: bật **Cho phép quản lý tất cả tệp** cho PentaOS, rồi nhắn lại **xóa cache**."
+      : n === "old" ? "Android máy này quá cũ, chưa có lệnh xóa cache toàn máy." : "";
+  }
+  if (a.cache && P.cache) { const n = P.cache(a.cache); return n ? "Đã mở trang của **" + n + "**: bấm **Bộ nhớ** → **Xóa bộ nhớ đệm**." : ""; }
+  return "";
+}
+async function send(ev) {
+  ev && ev.preventDefault();
+  const q = $("q").value.trim();
+  if (!q || $("go").disabled) return;
+  $("q").value = ""; grow();
+  add("u", q); S.msgs.push({ r: "u", t: q }); save();
+  // "mở <app>": điện thoại tự mở ngay, không cần hỏi AI.
+  const m = q.match(/^(m[oởờ]|open|b[aậ]t)\s+(.+)$/i);
+  if (m && window.PentaOS) {
+    const name = PentaOS.open(m[2]);
+    if (name) { say("Đã mở **" + name + "**."); return; }
+  }
+  // Lệnh nhanh, làm ngay trên điện thoại: "gỡ/xóa app X", "dọn/đóng hết app".
+  if (window.PentaOS && PentaOS.close) {
+    const g = q.match(/^(g[ỡo]|x[óo]a|xoá)\s+(app|ứng dụng|ung dung)\s+(.+)$/i);
+    if (g) { const r = phoneAct({ remove: g[3] }); if (r) { say(r); return; } }
+    if (/^(x[óo]a|xoá|d[ọo]n)\s+(h[ếe]t\s+)?(cache|bộ nhớ đệm|bo nho dem|rác|rac)/i.test(q)) { say(phoneAct({ cache: "*" })); return; }
+    if (/^(d[ọo]n|đóng|dong|t[ắa]t)\s+(h[ếe]t\s+|t[ấa]t c[ảa]\s+)?(các\s+|cac\s+)?(app|ứng dụng|ung dung)/i.test(q)) {
+      say(phoneAct({ close: "*" })); return;
+    }
+  }
+  $("go").disabled = true;
+  window.PentaOS && PentaOS.busy && PentaOS.busy(true);
+  const w = add("a", "PentaAI đang suy nghĩ…", "wait");
+  try {
+    const apps = window.PentaOS ? JSON.parse(PentaOS.apps()) : undefined;
+    const j = await api("/api/ask", { prompt: q, session: S.session, chat: S.chat, apps });
+    // AI máy tính muốn mở app trên điện thoại
+    const done = (j.actions || []).map(phoneAct).filter(Boolean);
+    S.session = j.session || S.session;
+    S.chat = j.chat || S.chat;
+    w.className = "m a"; w.innerHTML = md((j.reply || (done.length ? "" : "(không có nội dung)")) + (done.length ? "\n\n" + done.join("\n") : ""));
+    S.msgs.push({ r: "a", t: j.reply || "" }); save();
+  } catch (e) {
+    w.className = "m a wait"; w.textContent = "Không gửi được: " + e.message;
+  }
+  $("go").disabled = false;
+  window.PentaOS && PentaOS.busy && PentaOS.busy(false);
+}
+function grow() { const t = $("q"); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 140) + "px"; }
+
+$("f").addEventListener("submit", send);
+$("q").addEventListener("input", grow);
+$("q").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) send(e); });
+$("new").addEventListener("click", () => {
+  S.session = ""; S.chat = ""; S.msgs = []; save();
+  $("log").innerHTML = '<div id="empty"><b>Hỏi PentaAI</b>Cuộc trò chuyện mới.</div>';
+});
+window.pentaSend = t => { $("q").value = t; send(); };   // ô chat nhanh ở màn hình chính
+$("hist").addEventListener("click", showList);
+
+// ---------- Agent Flow: dùng chung agent/flow với máy tính, chạy trên máy tính ----------
+const F = { data: null, pick: null, run: null, timer: 0 };
+const ICON = { wait: "○", run: "◐", done: "✓", error: "✗", stopped: "■", ask: "✋" };
+const STT = { running: "đang chạy", done: "xong", stopped: "đã dừng", error: "lỗi" };
+function fopen() { $("flow").className = "on"; F.run = null; flist(); }
+function fclose() { $("flow").className = ""; clearTimeout(F.timer); }
+async function flist() {
+  $("ftitle").textContent = "Agent Flow";
+  $("fbody").innerHTML = '<div class="muted">Đang tải…</div>';
+  try { F.data = await api("/api/flows"); } catch (e) { $("fbody").innerHTML = '<div class="muted">Không tải được: ' + esc(e.message) + "</div>"; return; }
+  const d = F.data;
+  let h = "";
+  if (!d.agents.length) {
+    h += '<div class="muted" style="margin:30px 0 14px">Máy tính chưa có agent nào.<br>Thêm bộ mẫu: Nhà nghiên cứu, Người viết, Người duyệt, Trợ lý tệp.</div>'
+       + '<button class="btn main" id="ftpl">Thêm agent mẫu</button>';
+  } else {
+    if (d.flows.length) {
+      h += '<div class="sec">Flow (nhiều agent nối tiếp)</div><div class="chips">'
+         + d.flows.map(f => `<div class="chip" data-k="flow" data-id="${esc(f.id)}">${esc(f.name)}${f.branch ? " ⑂" : ""}<small>${esc(f.steps.join(" → "))}</small></div>`).join("") + "</div>";
+    }
+    h += '<div class="sec">Agent</div><div class="chips">'
+       + d.agents.map(a => `<div class="chip" data-k="agent" data-id="${esc(a.id)}">${esc(a.name)}<small>${esc(a.role || "")}</small></div>`).join("") + "</div>"
+       + '<textarea id="ftask" placeholder="Chọn flow hoặc agent ở trên, rồi viết việc cần làm…"></textarea>'
+       + '<button class="btn main" id="fgo" disabled>Chạy trên máy tính</button>'
+       + '<div class="muted" style="margin-top:8px">Sửa agent và flow ở trang Agent Flow của PentaAI trên máy tính.</div>';
+  }
+  if (d.watch && d.flows.length) {
+    const w = d.watch;
+    h += '<div class="sec" style="margin-top:22px">Đồng hồ</div><div class="muted" style="margin-bottom:6px">'
+       + (!w.paired ? "Chưa ghép đồng hồ nào với máy tính." : w.seen ? "Gọi tới máy tính " + ago(w.seen * 1000) + (w.cmd ? ", lệnh cuối: " + esc(w.cmd) : "")
+          : "Đã ghép. Chưa thấy đồng hồ từ lúc máy tính mở.") + "<br>Bật flow nào thì tên flow đó hiện trên đồng hồ.</div>"
+       + d.flows.map(f => `<label class="wf"><span><b>${esc(f.name)}</b><small>${esc(f.problem || (f.watch.task || "Chưa có việc giao sẵn"))}</small></span>`
+            + `<input type="checkbox" data-w="${esc(f.id)}"${f.watch.on ? " checked" : ""}${f.problem && !f.watch.on ? " disabled" : ""}></label>`).join("");
+  }
+  if (d.runs.length) {
+    h += '<div class="sec" style="margin-top:22px">Lần chạy gần đây</div>'
+       + d.runs.map(r => `<div class="run" data-run="${esc(r.id)}"><b>${esc((r.name ? r.name + ": " : "") + (r.task || ""))}</b><span>${STT[r.status] || r.status} · ${ago(r.created)}</span></div>`).join("");
+  }
+  $("fbody").innerHTML = h;
+  const tpl = $("ftpl");
+  if (tpl) tpl.onclick = async () => { tpl.disabled = true; try { await api("/api/flows/templates", {}); } catch (e) {} flist(); };
+  document.querySelectorAll("#fbody .chip").forEach(c => c.onclick = () => {
+    document.querySelectorAll("#fbody .chip").forEach(x => x.classList.remove("on"));
+    c.classList.add("on"); F.pick = { k: c.dataset.k, id: c.dataset.id }; fcheck();
+  });
+  document.querySelectorAll("#fbody .run").forEach(r => r.onclick = () => fshow(r.dataset.run));
+  document.querySelectorAll("#fbody [data-w]").forEach(b => {
+    const f = d.flows.find(x => x.id === b.dataset.w), row = b.closest("label"), note = row.querySelector("small");
+    const save = async body => {
+      b.disabled = true;
+      try { f.watch = (await api("/api/flow/watch", { id: f.id, ...body })).watch; note.textContent = f.watch.task || "Chưa có việc giao sẵn"; }
+      catch (e) { b.checked = f.watch.on; note.textContent = "Không lưu được: " + e.message; }
+      b.disabled = false;
+    };
+    b.onchange = () => {
+      if (row.nextElementSibling && row.nextElementSibling.className === "wt") row.nextElementSibling.remove();
+      save({ on: b.checked });
+      if (!b.checked) return;
+      const box = document.createElement("div");          // việc giao mỗi lần bấm, sửa ngay tại chỗ (WebView không có hộp prompt)
+      box.className = "wt";
+      box.innerHTML = '<textarea placeholder="Việc giao cho flow mỗi khi bấm đồng hồ"></textarea><button class="btn main">Lưu</button>';
+      box.firstChild.value = f.watch.task;
+      box.lastChild.onclick = async () => { await save({ on: true, task: box.firstChild.value }); box.remove(); };
+      row.after(box);
+    };
+  });
+  const t = $("ftask"); if (t) { t.oninput = fcheck; $("fgo").onclick = fstart; }
+  F.pick = null;
+}
+function fcheck() { const t = $("ftask"); if (t) $("fgo").disabled = !(F.pick && t.value.trim()); }
+async function fstart() {
+  const task = $("ftask").value.trim(); if (!F.pick || !task) return;
+  $("fgo").disabled = true;
+  try {
+    const r = await api("/api/flow/start", { [F.pick.k]: F.pick.id, task });
+    F.run = r; frender(); fpoll();
+  } catch (e) { $("fgo").disabled = false; alert("Không chạy được: " + e.message); }
+}
+async function fshow(id) {
+  try { F.run = await api("/api/flow/status?id=" + encodeURIComponent(id)); frender(); fpoll(); }
+  catch (e) { alert("Không mở được: " + e.message); }
+}
+function ffinal(r) {
+  const s = (r.steps || []).filter(x => x.output); return s.length ? s[s.length - 1].output : "";
+}
+function frender() {
+  const r = F.run; if (!r) return;
+  $("ftitle").textContent = r.name || "Lần chạy";
+  const last = (r.steps || []).length - 1;
+  let h = '<button class="btn" id="fback">‹ Quay lại</button>'
+        + `<div class="muted" style="margin:12px 0">${esc(r.task || "")}</div>`
+        + (r.steps || []).map((s, i) => `<div class="step"><div class="h">${ICON[s.status] || "○"} <b>${esc(s.name)}</b><span>${s.status === "run" ? "đang làm…" : s.secs ? s.secs + " giây" : ""}</span></div>`
+            + (s.job ? `<div class="muted" style="font-size:13px">${esc(s.job)}</div>` : "")
+            + (s.route ? `<div class="muted" style="font-size:13px">→ chọn nhánh “${esc(s.route)}”</div>` : "")
+            + (s.status === "ask" && r.status === "running" && s.choices
+               ? `<div class="muted" style="margin:6px 0">${esc(s.output || "")}</div>` + s.choices.map((c, j) =>
+                   `<button class="btn achoice" data-node="${esc(s.node)}" data-i="${j}">${esc(c.title)}${c.note ? `<small>${esc(c.note)}</small>` : ""}</button>`).join("")
+               : s.status === "ask" && r.status === "running"
+               ? `<textarea class="anote" data-node="${esc(s.node)}" placeholder="Góp ý (tùy chọn)" style="width:100%;margin:8px 0;border-radius:12px"></textarea>`
+                 + `<button class="btn main aok" data-node="${esc(s.node)}">✓ Duyệt</button> <button class="btn ano" data-node="${esc(s.node)}">✕ Không duyệt</button>` : "")
+            + (s.output && !(s.status === "ask" && s.choices) ? (i === last ? `<div class="o">${md(s.output)}</div>` : `<details><summary class="muted">Xem kết quả</summary><div class="o">${md(s.output)}</div></details>`) : "")
+            + "</div>").join("")
+        + `<div class="muted" style="margin:6px 0 12px">Trạng thái: ${STT[r.status] || r.status}</div>`
+        + (r.status === "running" ? '<button class="btn" id="fstop">Dừng</button>' : "")
+        + (r.status !== "running" && ffinal(r) ? '<button class="btn main" id="fchat">Đưa kết quả vào chat</button>' : "");
+  $("fbody").innerHTML = h;
+  $("fback").onclick = () => { clearTimeout(F.timer); F.run = null; flist(); };
+  document.querySelectorAll("#fbody .aok, #fbody .ano").forEach(b => b.onclick = async () => {
+    const node = b.dataset.node, note = (document.querySelector(`.anote[data-node="${node}"]`) || {}).value || "";
+    document.querySelectorAll("#fbody .aok, #fbody .ano").forEach(x => x.disabled = true);
+    try { await api("/api/flow/answer", { id: r.id, node, ok: b.classList.contains("aok"), note }); } catch (e) { alert("Không gửi được: " + e.message); }
+  });
+  document.querySelectorAll("#fbody .achoice").forEach(b => b.onclick = async () => {
+    document.querySelectorAll("#fbody .achoice").forEach(x => x.disabled = true);
+    try { await api("/api/flow/answer", { id: r.id, node: b.dataset.node, choice: +b.dataset.i }); } catch (e) { b.textContent = "Không gửi được: " + e.message; }
+  });
+  if ($("fstop")) $("fstop").onclick = async () => { $("fstop").disabled = true; try { await api("/api/flow/stop", { id: r.id }); } catch (e) {} };
+  if ($("fchat")) $("fchat").onclick = () => {
+    const q = (r.name ? r.name + ": " : "") + r.task, a = ffinal(r);
+    add("u", q); S.msgs.push({ r: "u", t: q }); say(a); fclose();
+  };
+}
+function fpoll() {
+  clearTimeout(F.timer);
+  if (!F.run || F.run.status !== "running" || !$("flow").className) return;
+  F.timer = setTimeout(async () => {
+    try {
+      const old = JSON.stringify(F.run);
+      F.run = await api("/api/flow/status?id=" + encodeURIComponent(F.run.id));
+      if (JSON.stringify(F.run) !== old) frender();     // không vẽ lại khi chờ duyệt: giữ chữ góp ý đang gõ
+    } catch (e) {}
+    fpoll();
+  }, 2500);
+}
+$("fl").addEventListener("click", fopen);
+$("fx").addEventListener("click", fclose);
+$("drawer").addEventListener("click", e => { if (e.target.id === "drawer") $("drawer").className = ""; });
+S.msgs.forEach(m => add(m.r, m.t));
+ping(); setInterval(ping, 15000);
+</script>
+</body>
+</html>

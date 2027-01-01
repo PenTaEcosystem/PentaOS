@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=PentaStudio
+Comment=Viết app điện thoại, xem thử rồi deploy thành APK
+Exec=penta-studio
+Icon=penta-studio
+Categories=Development;
+X-PentaApp=true

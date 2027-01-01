@@ -1,0 +1,19 @@
+{
+  "name": "penta-watch",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/",
+    "prebuild": "node tools/may-tinh.mjs",
+    "build": "zeus build",
+    "postinstall": "node tools/va-zml.mjs"
+  },
+  "dependencies": {
+    "@zeppos/zml": "^0.0.50"
+  },
+  "devDependencies": {
+    "@zeppos/device-types": "*",
+    "@zeppos/zeus-cli": "^1.10.3"
+  }
+}

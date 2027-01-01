@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=PentaAI
+Comment=Trợ lý AI của PentaOS
+Exec=$HOME/.local/bin/pentaai-toggle
+Icon=pentaai
+Categories=Utility;
+X-KDE-Shortcuts=Meta+Alt+Space

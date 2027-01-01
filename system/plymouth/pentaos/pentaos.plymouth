@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=PentaOS
+Description=Ngũ giác PentaOS quay trên nền đen trong lúc khởi động
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/pentaos
+ScriptFile=/usr/share/plymouth/themes/pentaos/pentaos.script

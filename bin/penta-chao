@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# PentaOS: lần đăng nhập đầu tiên, mở trang hướng dẫn một lần rồi tự bỏ khỏi danh sách tự chạy.
+rm -f "$HOME/.config/autostart/penta-chao.desktop"
+sleep 8          # chờ thanh panel và PentaKuru hiện xong
+exec xdg-open "$HOME/pentaos-shell/huong-dan/index.html"

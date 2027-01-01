@@ -1,0 +1,15 @@
+[Unit]
+Description=PentaOS: dùng thử hoặc cài lên máy
+ConditionKernelCommandLine=penta.dungthu=1
+After=systemd-tmpfiles-setup.service dbus.socket
+Before=plasmalogin.service
+
+[Service]
+Type=exec
+ExecStartPre=/usr/local/lib/penta-bo-cai/penta-dung-thu
+ExecStart=/usr/local/lib/penta-bo-cai/penta-bo-cai-may
+Restart=on-failure
+RestartSec=1
+
+[Install]
+WantedBy=graphical.target

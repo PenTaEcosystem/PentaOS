@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""In ra JSON 5 app dùng nhiều nhất (theo điểm KDE activity), thiếu thì bù mặc định."""
+import json, os, sqlite3, configparser, sys
+
+N = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 5   # dock gọi với 10 để có app bù khi đã ghim
+DEFAULTS = ["org.kde.dolphin.desktop", "org.kde.konsole.desktop", "firefox.desktop",
+            "com.microsoft.VSCode.desktop", "systemsettings.desktop"]
+SKIP = {"pentaai.desktop", "pentakuru.desktop", "org.kde.plasmashell.desktop",
+        "org.kde.krunner.desktop", "org.kde.spectacle.desktop"}
+
+dirs = [os.path.expanduser("~/.local/share/applications")] + \
+       [os.path.join(d, "applications") for d in
+        os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":")]
+
+def usable(name):
+    for d in dirs:
+        p = os.path.join(d, name)
+        if os.path.isfile(p):
+            c = configparser.ConfigParser(interpolation=None, strict=False)
+            try:
+                c.read(p, encoding="utf-8")
+                e = c["Desktop Entry"]
+            except Exception:
+                return False
+            return e.get("NoDisplay", "false") != "true" and e.get("Hidden", "false") != "true"
+    return False
+
+scores = {}
+db = os.path.expanduser("~/.local/share/kactivitymanagerd/resources/database")
+try:
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
+    for res, score, last in con.execute(
+            "SELECT targettedResource, SUM(cachedScore), MAX(lastUpdate) FROM ResourceScoreCache "
+            "WHERE targettedResource LIKE 'applications:%' GROUP BY targettedResource"):
+        scores[res[len("applications:"):]] = (score or 0, last or 0)
+except Exception:
+    pass
+
+ranked = sorted((k for k in scores if scores[k][0] > 0), key=lambda k: scores[k], reverse=True)
+out = []
+for name in ranked + DEFAULTS:
+    if name not in out and name not in SKIP and usable(name):
+        out.append(name)
+    if len(out) == N:
+        break
+print(json.dumps(["applications:" + n for n in out]))

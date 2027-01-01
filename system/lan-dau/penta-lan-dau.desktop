@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=PentaOS
+Exec=/usr/local/lib/penta-lan-dau/penta-lan-dau-phien
+Type=Application
+DesktopNames=KDE

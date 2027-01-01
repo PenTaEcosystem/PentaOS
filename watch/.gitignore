@@ -1,0 +1,5 @@
+node_modules/
+dist/
+xem-thu/index.html
+xem-thu/qr.*
+common/may-tinh.js

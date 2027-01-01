@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Bật/tắt khung chat PentaAI (gắn vào phím Meta). Tham số tùy chọn: trang mở (settings, agents...).
+# Khung chạy thường trực: lần đầu khởi động qml6, các lần sau chỉ ẩn/hiện qua cầu nối
+# (nhanh, giữ nguyên đoạn chat đang mở).
+SHELL_DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+QML="$SHELL_DIR/chat/main.qml"
+BRIDGE="http://127.0.0.1:3901"
+mkdir -p "$HOME/.local/share/pentaai/anh-dan"      # ảnh dán vào khung chat (Ctrl+V)
+# Cầu nối đang chạy cũ hơn code trên đĩa: tắt để mở lại bản mới, trừ khi nó đang chạy việc gì đó.
+BPID=$(pgrep -f "^python3 .*pentaai-bridge" | head -1)
+if [ -n "$BPID" ]; then
+    started=$(( $(date +%s) - $(ps -o etimes= -p "$BPID") ))
+    if [ "$(stat -c %Y "$SHELL_DIR/bin/pentaai-bridge")" -gt "$started" ] && ! pgrep -P "$BPID" >/dev/null; then
+        logger -t pentaai-toggle "code mới, mở lại cầu nối (pid $BPID)"
+        kill "$BPID"; sleep 0.3
+    fi
+fi
+# Cầu nối Claude Code (127.0.0.1:3901): bật một lần, chạy nền.
+pgrep -f "^python3 .*pentaai-bridge" >/dev/null || setsid -f "$SHELL_DIR/bin/pentaai-bridge" >/dev/null 2>&1
+
+# Khung đang chạy cũ hơn code trên đĩa (vừa cập nhật): mở lại bản mới, trừ khi AI đang trả lời dở.
+QPID=$(pgrep -f -- "^qml6 --transparent $QML" | head -1)
+if [ -n "$QPID" ]; then
+    started=$(( $(date +%s) - $(ps -o etimes= -p "$QPID") ))
+    if [ "$(stat -c %Y "$QML")" -gt "$started" ] && ! pgrep -f -- "claude -p .*PentaAI" >/dev/null; then
+        logger -t pentaai-toggle "code mới, mở lại khung chat (pid $QPID)"
+        kill "$QPID"; sleep 0.3
+    fi
+fi
+
+if pgrep -f -- "^qml6 --transparent $QML" >/dev/null; then
+    r=$(curl -fsS -m 2 -X POST -H 'X-PentaOS: 1' "$BRIDGE/ui/toggle" -d "{\"page\":\"${1:-}\"}" 2>/dev/null)
+    logger -t pentaai-toggle "toggle page=${1:-} reply=${r:-<none>} qml6=$(pgrep -fd, -- "^qml6 --transparent $QML")"
+    case "$r" in
+        *'"listeners": 0'*|"") pkill -f -- "^qml6 --transparent $QML" ;;   # khung không nghe lệnh: mở lại
+        *) exit 0 ;;
+    esac
+fi
+logger -t pentaai-toggle "start new qml6 page=${1:-}"
+# Tên để chào: biến PENTAAI_NAME, tệp ~/.config/pentaai/ten, rồi tới tên riêng (chữ cuối) của tài khoản máy
+TEN=${PENTAAI_NAME:-$(head -1 "$HOME/.config/pentaai/ten" 2>/dev/null)}
+[ -n "$TEN" ] || TEN=$(getent passwd "$(id -un)" | cut -d: -f5 | cut -d, -f1 | awk '{print $NF}')
+exec qml6 --transparent "$QML" -- "${TEN:-bạn}" "$@"

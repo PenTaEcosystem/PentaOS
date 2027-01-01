@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""PentaOS: phần chạy quyền quản trị của màn hình Dùng thử / Cài lên máy này.
+
+Chỉ chạy khi mở máy từ ổ PentaOS mang đi (systemd kiểm tra penta.dungthu trong dòng lệnh kernel).
+Chỉ nghe 127.0.0.1:3907. Mọi yêu cầu phải có mã trong /run/penta-bo-cai/ma (chỉ tài khoản dùng thử đọc được).
+
+  GET  /tinh-trang  -> sạc, chế độ khởi động, chỗ trống tạm
+  GET  /o-dia       -> các ổ trong máy; ổ không cài được có kèm lý do
+  GET  /mui-gio     -> danh sách múi giờ
+  POST /cai {o, maO, ten, tenMay, matKhau, muiGio, xacNhan: "XOA"}
+  GET  /tien-do     -> {trangThai: cho|dang|xong|loi, phanTram, buoc, loi}
+  POST /nguon {cach: "poweroff" | "reboot"}
+"""
+import hmac
+import json
+import os
+import pwd
+import re
+import secrets
+import shutil
+import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+CONG = 3907
+THU_MUC = os.path.dirname(os.path.realpath(__file__))
+RUN = "/run/penta-bo-cai"
+GOC = "/run/rootfsbase"          # ổ PentaOS gốc, phần chỉ đọc
+TOI_THIEU = 32 * 10**9
+TEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}")
+TEN_MAY = re.compile(r"[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+MAT_KHAU = re.compile(r"[ -~]{8,128}")
+LOAI_WINDOWS = {"e3c9e316-0b5c-4db8-817d-f92df00215ae", "de94bba4-06d1-4d40-a16a-bfd50179d6ac"}
+
+khoa = threading.Lock()
+tien_do = {"trangThai": "cho", "phanTram": 0, "buoc": "", "loi": ""}
+
+
+def chay(*lenh):
+    return subprocess.run(lenh, capture_output=True, text=True).stdout.strip()
+
+
+def o_dang_chay():
+    """Tên ổ chứa PentaOS đang chạy, ví dụ sda. Không xác định được thì trả về rỗng."""
+    nguon = chay("findmnt", "-nro", "SOURCE", GOC).split("[")[0]
+    return chay("lsblk", "-ndo", "PKNAME", nguon) if nguon.startswith("/dev/") else ""
+
+
+def o_goc():
+    """Mã phân vùng của máy đã tạo ra ổ PentaOS này; dữ liệu gốc nằm ở đó nên không được xóa."""
+    try:
+        return open("/etc/penta/o-goc").read().strip()
+    except OSError:
+        return ""
+
+
+def cay(o):
+    yield o
+    for con in o.get("children", []):
+        yield from cay(con)
+
+
+def cac_o():
+    chinh = o_dang_chay()
+    if not chinh:
+        return []          # không biết đang chạy từ ổ nào thì không cho chọn ổ nào cả
+    cot = "NAME,PATH,SIZE,MODEL,SERIAL,TRAN,TYPE,RO,UUID,FSTYPE,PARTTYPE,LABEL,MOUNTPOINTS"
+    goc, ra = o_goc(), []
+    for o in json.loads(chay("lsblk", "-Jbo", cot) or '{"blockdevices": []}')["blockdevices"]:
+        if o["type"] != "disk" or o["name"] == chinh or o["name"].startswith(("zram", "loop", "ram", "nbd")):
+            continue
+        phan = list(cay(o))[1:]
+        windows = any((p.get("parttype") or "") in LOAI_WINDOWS or p.get("fstype") == "BitLocker" for p in phan)
+        ly_do = ""
+        if goc and any(p.get("uuid") == goc for p in cay(o)):
+            ly_do = "Ổ gốc đã tạo ra bản PentaOS này, bộ cài không xóa ổ này"
+        elif o["ro"]:
+            ly_do = "Ổ này đang bị khóa ghi"
+        elif o["size"] < TOI_THIEU:
+            ly_do = "Quá nhỏ, cần ít nhất 32 GB"
+        elif any(m for p in cay(o) for m in p.get("mountpoints") or [] if m):
+            ly_do = "Ổ này đang được mở, hãy đóng rồi thử lại"
+        ra.append({
+            "o": o["path"], "maO": f'{o.get("serial") or ""}|{o["size"]}', "ten": (o.get("model") or "Ổ không tên").strip(),
+            "dungLuong": o["size"], "ngoai": o.get("tran") == "usb", "windows": windows,
+            "soPhanVung": len(phan), "lyDo": ly_do,
+        })
+    return ra
+
+
+def tinh_trang():
+    def doc(*duong):
+        try:
+            return open(os.path.join("/sys/class/power_supply", *duong)).read().strip()
+        except OSError:
+            return ""
+    nguon = os.listdir("/sys/class/power_supply")
+    pin = any(doc(n, "type") == "Battery" and doc(n, "scope") != "Device" for n in nguon)      # Device: pin của chuột, tai nghe
+    sac = any(doc(n, "online") == "1" for n in nguon)
+    d = shutil.disk_usage("/")
+    return {"coSac": sac or not pin, "uefi": os.path.isdir("/sys/firmware/efi"),
+            "tamTrong": d.free, "tamTong": d.total, "bietO": bool(o_dang_chay())}
+
+
+def kiem_tra(y):
+    """Trả về câu báo lỗi, hoặc rỗng nếu cài được."""
+    if y.get("xacNhan") != "XOA":
+        return "Chưa gõ XOA để xác nhận."
+    if not TEN.fullmatch(str(y.get("ten", ""))):
+        return "Tên chỉ dùng chữ không dấu, số và dấu cách."
+    if not TEN_MAY.fullmatch(str(y.get("tenMay", ""))):
+        return "Tên máy chỉ dùng chữ không dấu, số và dấu gạch nối."
+    if not MAT_KHAU.fullmatch(str(y.get("matKhau", ""))):
+        return "Mật khẩu cần ít nhất 8 ký tự, không dấu."
+    if y.get("muiGio") not in mui_gio():
+        return "Không có múi giờ này."
+    t = tinh_trang()
+    if not t["uefi"]:
+        return "Máy đang khởi động kiểu cũ (Legacy). Vào BIOS bật UEFI rồi thử lại."
+    if not t["coSac"]:
+        return "Hãy cắm sạc trước khi cài."
+    o = next((o for o in cac_o() if o["o"] == y.get("o")), None)
+    if not o or o["maO"] != y.get("maO"):
+        return "Không còn thấy ổ đã chọn. Quay lại chọn ổ một lần nữa."
+    return o["lyDo"]
+
+
+def mui_gio():
+    return chay("timedatectl", "list-timezones").split("\n")
+
+
+def cai(y):
+    moi_truong = dict(os.environ, PENTA_O=y["o"], PENTA_TEN=y["ten"], PENTA_TEN_MAY=y["tenMay"], PENTA_MUI_GIO=y["muiGio"],
+                      PENTA_TAI_KHOAN=TAI_KHOAN, LC_ALL="C.UTF-8")
+    try:
+        with open(f"{RUN}/nhat-ky.txt", "w") as nhat_ky:
+            p = subprocess.Popen([f"{THU_MUC}/penta-cai"], env=moi_truong, text=True,
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=nhat_ky)
+            p.stdin.write(y["matKhau"] + "\n")
+            p.stdin.close()
+            for dong in p.stdout:          # "@ <phần trăm> <tên bước>" hoặc "! <lỗi>"
+                nhat_ky.write(dong)
+                nhat_ky.flush()
+                if m := re.match(r"@ (\d+) (.+)", dong):
+                    tien_do.update(phanTram=int(m[1]), buoc=m[2])
+                elif dong.startswith("! "):
+                    tien_do["loi"] = dong[2:].strip()
+            ma = p.wait()
+    except OSError as e:
+        ma, tien_do["loi"] = 1, str(e)
+    if ma == 0:
+        tien_do.update(trangThai="xong", phanTram=100, loi="")
+    else:
+        tien_do.update(trangThai="loi", loi=tien_do["loi"] or "Bộ cài dừng giữa chừng.")
+
+
+class May(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def tra(self, ma, du_lieu):
+        than = json.dumps(du_lieu, ensure_ascii=False).encode()
+        self.send_response(ma)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(than)))
+        self.end_headers()
+        self.wfile.write(than)
+
+    def duoc_phep(self):
+        # Origin: trình duyệt luôn gửi khi trang web gọi sang đây, giao diện của bộ cài thì không
+        dung = (self.headers.get("Host") == f"127.0.0.1:{CONG}" and not self.headers.get("Origin")
+                and hmac.compare_digest(self.headers.get("X-Penta-Ma", "").encode(), MA.encode()))
+        if not dung:
+            self.tra(403, {"loi": "Không được phép"})
+        return dung
+
+    def do_GET(self):
+        if not self.duoc_phep():
+            return
+        duong = {"/tinh-trang": tinh_trang, "/o-dia": cac_o, "/mui-gio": mui_gio, "/tien-do": lambda: dict(tien_do)}.get(self.path)
+        self.tra(200, duong()) if duong else self.tra(404, {"loi": "Không có"})
+
+    def do_POST(self):
+        if not self.duoc_phep():
+            return
+        try:
+            y = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 10000)))
+            assert isinstance(y, dict)
+        except (ValueError, AssertionError):
+            return self.tra(400, {"loi": "Yêu cầu không hợp lệ"})
+        if self.path == "/cai":
+            with khoa:
+                if tien_do["trangThai"] in ("dang", "xong"):
+                    return self.tra(409, {"loi": "Đang cài hoặc đã cài xong"})
+                if loi := kiem_tra(y):
+                    return self.tra(400, {"loi": loi})
+                tien_do.update(trangThai="dang", phanTram=0, buoc="Chuẩn bị", loi="")
+            threading.Thread(target=cai, args=(y,)).start()
+            return self.tra(200, {"ok": True})
+        if self.path == "/nguon" and y.get("cach") in ("poweroff", "reboot"):
+            if tien_do["trangThai"] == "dang":
+                return self.tra(409, {"loi": "Đang cài, chưa tắt máy được"})
+            self.tra(200, {"ok": True})
+            subprocess.Popen(["systemctl", y["cach"]])
+            return
+        self.tra(404, {"loi": "Không có"})
+
+
+if __name__ == "__main__":
+    TAI_KHOAN = open("/etc/penta/o-mang-di").read().strip()
+    nguoi = pwd.getpwnam(TAI_KHOAN)
+    MA = secrets.token_hex(24)
+    os.makedirs(RUN, mode=0o755, exist_ok=True)
+    os.umask(0o077)
+    with open(f"{RUN}/ma", "w") as f:
+        f.write(MA)
+    os.chown(f"{RUN}/ma", nguoi.pw_uid, nguoi.pw_gid)
+    ThreadingHTTPServer(("127.0.0.1", CONG), May).serve_forever()

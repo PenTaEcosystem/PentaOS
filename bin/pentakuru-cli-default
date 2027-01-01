@@ -1,0 +1,17 @@
+#!/usr/bin/env python3
+"""Nếu PentaKuru chưa có API key: trỏ nó vào cầu nối PentaAI (127.0.0.1:3901/v1),
+tức dùng AI CLI của máy (Claude Code...). Chỉ chạy khi PentaKuru đã tắt, vì nó ghi đè
+app.ron lúc thoát. Đã có key thì không đụng tới."""
+import os, re, shutil, sys
+F = os.path.expanduser("~/.local/share/penteye/app.ron")
+try:
+    s = open(F, encoding="utf-8").read()
+except OSError:
+    sys.exit(0)                     # chưa chạy lần nào: để PentaKuru tự tạo
+pat = re.compile(r'ai:\(provider:\w+,api_key:\\"\\",base_url:\\"[^"\\]*\\",model:\\"[^"\\]*\\",')
+new = r'ai:(provider:Custom,api_key:\"pentaos-cli\",base_url:\"http://127.0.0.1:3901/v1\",model:\"haiku\",'
+s2, n = pat.subn(lambda m: new, s, count=1)
+if n:
+    shutil.copy2(F, F + ".bak")
+    open(F, "w", encoding="utf-8").write(s2)
+    print("PentaKuru: chưa có API key -> dùng AI CLI hệ thống qua cầu nối PentaAI")

@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# PentaKuru là phần mềm lõi của PentaOS: kiểm tra bản mới trên GitHub Releases rồi mới chạy.
+#   pentakuru-launch            kiểm tra cập nhật (tối đa ~60s) rồi mở PentaKuru
+#   pentakuru-launch --update   chỉ cập nhật; có bản mới thì khởi động lại PentaKuru
+REPO=PenTaEcosystem/pentakuruV7
+ASSET=PentaKuru-Full-Linux-x86_64.tar.gz
+O="$HOME/.local/opt/pentakuru"
+log() { echo "[pentakuru-launch] $*"; logger -t pentakuru-launch "$*" 2>/dev/null; }
+
+installed() {
+    [ -s "$O/VERSION" ] && { cat "$O/VERSION"; return; }
+    grep -o 'v[0-9][0-9.]*' "$O/EDITION.txt" 2>/dev/null | head -1
+}
+
+update() {
+    local json tag cur tmp want
+    # Đang dùng bản tự build (chờ merge PR lên GitHub): không ghi đè.
+    # Xóa $O/PINNED để bật lại tự cập nhật.
+    if [ -f "$O/PINNED" ]; then log "đang khoá cập nhật: $(head -1 "$O/PINNED")"; return 1; fi
+    json="$(curl -fsS -m 8 "https://api.github.com/repos/$REPO/releases/latest")" || { log "không kiểm tra được bản mới (offline?)"; return 1; }
+    tag="$(printf '%s' "$json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("tag_name",""))')"
+    cur="$(installed)"
+    [ -n "$tag" ] || return 1
+    if [ "$tag" = "$cur" ]; then log "đang dùng bản mới nhất $cur"; return 1; fi
+    # chỉ nâng cấp khi tag lớn hơn
+    [ "$(printf '%s\n%s\n' "${cur#v}" "${tag#v}" | sort -V | tail -1)" = "${tag#v}" ] || return 1
+    log "cập nhật $cur -> $tag"
+    tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' RETURN
+    curl -fsSL -m 50 -o "$tmp/pk.tgz" "https://github.com/$REPO/releases/download/$tag/$ASSET" || return 1
+    curl -fsSL -m 10 -o "$tmp/sums" "https://github.com/$REPO/releases/download/$tag/SHA256SUMS.txt" || return 1
+    want="$(grep " $ASSET\$\| \*$ASSET\$\|  $ASSET" "$tmp/sums" | head -1 | cut -d' ' -f1)"
+    [ -n "$want" ] && [ "$(sha256sum "$tmp/pk.tgz" | cut -d' ' -f1)" = "$want" ] || { log "sai checksum, bỏ qua"; return 1; }
+    mkdir -p "$tmp/new" && tar xzf "$tmp/pk.tgz" -C "$tmp/new" && [ -x "$tmp/new/pentakuru" ] || return 1
+    # giữ lại dữ liệu người dùng (ghi chú...) nằm cạnh file chạy
+    # file đang chạy không ghi đè được: chép bản mới bên cạnh rồi đổi tên (mv thay inode)
+    cp -a "$tmp/new/pentakuru" "$O/pentakuru.new" && mv -f "$O/pentakuru.new" "$O/pentakuru" || { log "cài thất bại"; return 1; }
+    rm -f "$tmp/new/pentakuru"
+    cp -a "$tmp/new/." "$O/" || { log "cài thất bại"; return 1; }
+    echo "$tag" > "$O/VERSION"
+    log "đã cài $tag"
+    return 0
+}
+
+start() {
+    pgrep -x pentakuru >/dev/null && return
+    # Cầu nối AI CLI (Claude Code/AGY) — PentaKuru dùng nó khi chưa có API key.
+    pgrep -f '^python3 .*pentaai-bridge' >/dev/null || setsid -f "$(dirname "$(readlink -f "$0")")/pentaai-bridge" >/dev/null 2>&1
+    # Cổng cho điện thoại: dùng AI của máy tính, không đăng nhập lại.
+    pgrep -f '^(/usr/bin/)?python3 .*pentaphone-link' >/dev/null || setsid -f "$(dirname "$(readlink -f "$0")")/pentaphone-link" >/dev/null 2>&1
+    "$(dirname "$(readlink -f "$0")")/pentakuru-cli-default"
+    # Đồng hồ / điện thoại vào qua pentaphone-link (3911, có mã ghép): cổng 3899 chỉ nghe trong máy.
+    cd "$O" && PENTAKURU_LOCAL_ONLY=1 setsid -f ./pentakuru >/dev/null 2>&1
+}
+
+if [ ! -s "$O/VERSION" ]; then v="$(grep -o 'v[0-9][0-9.]*' "$O/EDITION.txt" 2>/dev/null | head -1)"; [ -n "$v" ] && echo "$v" > "$O/VERSION"; fi
+if [ "$1" = "--update" ]; then
+    if update && pgrep -x pentakuru >/dev/null; then
+        pkill -x pentakuru; sleep 1; start
+    fi
+else
+    update
+    start
+fi

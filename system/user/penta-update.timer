@@ -1,0 +1,10 @@
+[Unit]
+Description=PentaOS tự cập nhật: 10 phút sau khi mở máy, rồi mỗi 6 giờ
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=6h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

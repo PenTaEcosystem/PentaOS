@@ -1,0 +1,402 @@
+#!/usr/bin/env python3
+"""PentaOS Studio: viết app trên máy tính, app tự cài và mở trên điện thoại PentaOS.
+
+App nằm trong ~/PentaAI/Studio/<tên>/, một trong hai kiểu:
+  web     index.html (+ js/css/ảnh)            — nhanh nhất, AI viết dễ
+  native  src/*.kt hoặc src/*.java (+ res/, assets/) — app Android thật bằng Kotlin/Java
+Cả hai được gói thành APK, ký bằng khóa PentaOS của máy này (điện thoại chỉ nhận vào
+mục Studio những app cùng khóa với PentaOS của nó).
+
+  pentaos-studio new <tên> ["Tên hiển thị"] [--kotlin|--java]   tạo app mẫu
+  pentaos-studio run <tên>                      đóng gói, cài lên điện thoại, mở luôn
+  pentaos-studio list                           các app trong Studio
+  pentaos-studio rm <tên>                       gỡ app khỏi điện thoại
+
+Điện thoại: cắm cáp (USB) hoặc đã `adb connect` qua LAN/Tailscale.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unicodedata
+
+HOME = os.path.expanduser("~")
+STUDIO = os.path.join(HOME, "PentaAI", "Studio")
+SDK = os.environ.get("ANDROID_HOME", "/opt/android-sdk")
+KS = os.environ.get("PENTAAI_KEYSTORE", os.path.join(HOME, ".config/pentaai/phone-app.keystore"))
+PW = os.path.join(HOME, ".config/pentaai/phone-app.pass")
+PREFIX = "vn.pentaos.studio."
+
+ACTIVITY = r'''package vn.pentaos.studio;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+
+/** App Studio: chạy index.html trong thư mục assets. */
+public class App extends Activity {
+    private WebView web;
+
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        getWindow().setStatusBarColor(0xff0b0d10);
+        getWindow().setNavigationBarColor(0xff0b0d10);
+        web = new WebView(this);
+        web.setBackgroundColor(0xff0b0d10);
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        web.setWebViewClient(new WebViewClient());
+        setContentView(web);
+        if (b != null) web.restoreState(b);
+        else web.loadUrl("file:///android_asset/index.html");
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle b) {
+        super.onSaveInstanceState(b);
+        web.saveState(b);
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        if (web.canGoBack()) web.goBack(); else super.onBackPressed();
+    }
+}
+'''
+
+TEMPLATE = '''<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{label}</title>
+<style>
+  body {{ margin:0; min-height:100vh; display:flex; flex-direction:column; align-items:center;
+    justify-content:center; gap:18px; background:#0b0d10; color:#e9edf2;
+    font:16px system-ui, sans-serif; }}
+  h1 {{ font-weight:300; font-size:30px; margin:0; }}
+  p {{ color:#8a94a3; margin:0; }}
+  button {{ background:#f2f2f2; color:#0b0d10; border:0; border-radius:22px; padding:12px 28px; font-size:16px; }}
+</style>
+</head>
+<body>
+  <h1>{label}</h1>
+  <p>App viết bằng PentaOS Studio</p>
+  <button id="b">Bấm thử: 0</button>
+<script>
+  let n = +localStorage.n || 0;
+  const b = document.getElementById("b");
+  const show = () => b.textContent = "Bấm thử: " + n;
+  b.onclick = () => {{ localStorage.n = ++n; show(); }};
+  show();
+</script>
+</body>
+</html>
+'''
+
+
+KOTLIN_TEMPLATE = '''package {pkg}
+
+import android.app.Activity
+import android.os.Bundle
+import android.view.Gravity
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+
+class MainActivity : Activity() {{
+    private var n = 0
+
+    override fun onCreate(b: Bundle?) {{
+        super.onCreate(b)
+        window.statusBarColor = 0xff0b0d10.toInt()
+        val title = TextView(this).apply {{
+            text = "{label}"
+            textSize = 30f
+            setTextColor(0xffe9edf2.toInt())
+        }}
+        val button = Button(this).apply {{
+            text = "Bấm thử: 0"
+            setOnClickListener {{ text = "Bấm thử: ${{++n}}" }}
+        }}
+        setContentView(LinearLayout(this).apply {{
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(0xff0b0d10.toInt())
+            addView(title)
+            addView(button)
+        }})
+    }}
+}}
+'''
+
+JAVA_TEMPLATE = '''package {pkg};
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.view.Gravity;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+public class MainActivity extends Activity {{
+    private int n;
+
+    @Override
+    protected void onCreate(Bundle b) {{
+        super.onCreate(b);
+        getWindow().setStatusBarColor(0xff0b0d10);
+        TextView title = new TextView(this);
+        title.setText("{label}");
+        title.setTextSize(30);
+        title.setTextColor(0xffe9edf2);
+        Button button = new Button(this);
+        button.setText("Bấm thử: 0");
+        button.setOnClickListener(v -> button.setText("Bấm thử: " + (++n)));
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setGravity(Gravity.CENTER);
+        root.setBackgroundColor(0xff0b0d10);
+        root.addView(title);
+        root.addView(button);
+        setContentView(root);
+    }}
+}}
+'''
+
+
+def die(msg):
+    sys.exit("pentaos-studio: " + msg)
+
+
+def slug(name):
+    s = unicodedata.normalize("NFD", name).encode("ascii", "ignore").decode().lower()
+    s = re.sub(r"[^a-z0-9]+", "", s.replace("đ", "d"))
+    if not s or not s[0].isalpha():
+        die(f"tên '{name}' không hợp lệ: dùng chữ cái và số, bắt đầu bằng chữ")
+    return s
+
+
+def tool(name):
+    bts = sorted(os.listdir(os.path.join(SDK, "build-tools")),
+                 key=lambda v: [int(x) if x.isdigit() else 0 for x in re.split(r"[.-]", v)])
+    return os.path.join(SDK, "build-tools", bts[-1], name)
+
+
+def android_jar():
+    plats = sorted(d for d in os.listdir(os.path.join(SDK, "platforms")) if d.startswith("android-"))
+    return os.path.join(SDK, "platforms", plats[-1], "android.jar")
+
+
+def run(cmd, **kw):
+    r = subprocess.run(cmd, capture_output=True, text=True, **kw)
+    if r.returncode != 0:
+        die(f"lỗi khi chạy {os.path.basename(cmd[0])}:\n{r.stdout}{r.stderr}")
+    return r.stdout
+
+
+def project(name):
+    d = os.path.join(STUDIO, slug(name))
+    if not (os.path.isfile(os.path.join(d, "index.html")) or os.path.isdir(os.path.join(d, "src"))):
+        die(f"chưa có app '{name}' (tạo bằng: pentaos-studio new {name})")
+    meta = {}
+    try:
+        with open(os.path.join(d, "app.json"), encoding="utf-8") as f:
+            meta = json.load(f)
+    except (OSError, ValueError):
+        pass
+    return d, meta
+
+
+def cmd_new(name, label=None, kind="web"):
+    d = os.path.join(STUDIO, slug(name))
+    if os.path.exists(d):
+        die(f"đã có {d}")
+    os.makedirs(d)
+    label = label or name
+    with open(os.path.join(d, "app.json"), "w", encoding="utf-8") as f:
+        json.dump({"label": label, "version": 1}, f, ensure_ascii=False, indent=2)
+    if kind == "web":
+        with open(os.path.join(d, "index.html"), "w", encoding="utf-8") as f:
+            f.write(TEMPLATE.format(label=label))
+        edit = "index.html"
+    else:
+        os.makedirs(os.path.join(d, "src"))
+        ext, tpl = (".kt", KOTLIN_TEMPLATE) if kind == "kotlin" else (".java", JAVA_TEMPLATE)
+        edit = "src/MainActivity" + ext
+        with open(os.path.join(d, edit), "w", encoding="utf-8") as f:
+            f.write(tpl.format(pkg=PREFIX + slug(name), label=label.replace('"', '\\"')))
+    print(f"Đã tạo {d}\nSửa {edit} rồi chạy: pentaos-studio run {slug(name)}")
+
+
+def make_icon(label, out):
+    letter = (label.strip()[:1] or "P").upper()
+    svg = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+<circle cx="50" cy="50" r="50" fill="#111111"/>
+<text x="50" y="66" font-family="sans-serif" font-size="46" font-weight="300" fill="#f2f2f2"
+ text-anchor="middle">{letter}</text></svg>'''
+    run(["rsvg-convert", "-w", "192", "-h", "192", "-o", out], input=svg)
+
+
+def build(name):
+    d, meta = project(name)
+    s = slug(name)
+    pkg = PREFIX + s
+    label = str(meta.get("label") or name)
+    version = int(meta.get("version") or 1)
+    if not os.path.isfile(KS):
+        die("chưa có khóa ký PentaOS: chạy ~/pentaos-shell/phone/android/build.sh một lần")
+    jar = android_jar()
+    t = tempfile.mkdtemp(prefix="pentaos-studio-")
+    try:
+        res = os.path.join(t, "res", "mipmap-xxxhdpi")
+        os.makedirs(res)
+        icon = os.path.join(d, "icon.png")
+        if os.path.isfile(icon):
+            shutil.copy(icon, os.path.join(res, "ic_launcher.png"))
+        else:
+            make_icon(label, os.path.join(res, "ic_launcher.png"))
+        native = os.path.isdir(os.path.join(d, "src"))
+        assets = os.path.join(t, "assets")
+        if native:
+            if os.path.isdir(os.path.join(d, "res")):
+                shutil.copytree(os.path.join(d, "res"), os.path.join(t, "res"), dirs_exist_ok=True)
+            if os.path.isdir(os.path.join(d, "assets")):
+                shutil.copytree(os.path.join(d, "assets"), assets)
+            else:
+                os.makedirs(assets)
+            main = str(meta.get("main") or "MainActivity")
+            activity = main if "." in main.lstrip(".") else pkg + "." + main.lstrip(".")
+        else:
+            shutil.copytree(d, assets, ignore=shutil.ignore_patterns("app.json", "icon.png", ".*"))
+            activity = "vn.pentaos.studio.App"
+        esc = lambda v: v.replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;")
+        with open(os.path.join(t, "AndroidManifest.xml"), "w", encoding="utf-8") as f:
+            f.write(f'''<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="{pkg}" android:versionCode="{version}" android:versionName="{version}">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application android:label="{esc(label)}" android:icon="@mipmap/ic_launcher" android:allowBackup="false">
+        <activity android:name="{activity}" android:exported="true"
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard|uiMode">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+''')
+        run([tool("aapt2"), "compile", "--dir", os.path.join(t, "res"), "-o", os.path.join(t, "res.zip")])
+        unsigned = os.path.join(t, "unsigned.apk")
+        gen = os.path.join(t, "gen")
+        run([tool("aapt2"), "link", "-I", jar, "--manifest", os.path.join(t, "AndroidManifest.xml"),
+             "-A", assets, "--java", gen, "-o", unsigned, os.path.join(t, "res.zip")])
+        if native:
+            srcs = [os.path.join(r, f) for r, _, fs in os.walk(os.path.join(d, "src")) for f in fs]
+        else:
+            src = os.path.join(t, "src", "vn", "pentaos", "studio")
+            os.makedirs(src)
+            with open(os.path.join(src, "App.java"), "w") as f:
+                f.write(ACTIVITY)
+            srcs = [os.path.join(src, "App.java")]
+        srcs += [os.path.join(r, f) for r, _, fs in os.walk(gen) for f in fs]
+        java = [f for f in srcs if f.endswith(".java")]
+        kt = [f for f in srcs if f.endswith(".kt")]
+        cls = os.path.join(t, "cls")
+        os.makedirs(cls)
+        inputs, cp = [], jar
+        if kt:
+            if not shutil.which("kotlinc"):
+                die("app viết bằng Kotlin: cần cài trình biên dịch Kotlin (sudo pacman -S kotlin)")
+            ktjar = os.path.join(t, "kt.jar")
+            run(["kotlinc", "-nowarn", "-jvm-target", "11", "-cp", jar, "-d", ktjar] + kt + java)
+            std = [p for p in ("/usr/share/kotlin/lib/kotlin-stdlib.jar",
+                               os.path.join(os.path.dirname(os.path.realpath(shutil.which("kotlinc"))), "..", "lib", "kotlin-stdlib.jar"))
+                   if os.path.isfile(p)]
+            if not std:
+                die("không tìm thấy kotlin-stdlib.jar")
+            inputs += [ktjar, std[0]]
+            cp = jar + os.pathsep + ktjar + os.pathsep + std[0]
+        if java:
+            run(["javac", "-nowarn", "--release", "11", "-cp", cp, "-d", cls] + java)
+        dex = os.path.join(t, "dex")
+        os.makedirs(dex)
+        classes = [os.path.join(r, f) for r, _, fs in os.walk(cls) for f in fs if f.endswith(".class")]
+        run([tool("d8"), "--release", "--lib", jar, "--min-api", "26", "--output", dex] + inputs + classes)
+        import zipfile
+        with zipfile.ZipFile(unsigned, "a") as z:
+            z.write(os.path.join(dex, "classes.dex"), "classes.dex")
+        aligned = os.path.join(t, "aligned.apk")
+        run([tool("zipalign"), "-f", "4", unsigned, aligned])
+        out_dir = os.path.join(d, ".build")
+        os.makedirs(out_dir, exist_ok=True)
+        apk = os.path.join(out_dir, s + ".apk")
+        run([tool("apksigner"), "sign", "--ks", KS, "--ks-pass", "file:" + PW, "--out", apk, aligned])
+        return apk, pkg, label
+    finally:
+        shutil.rmtree(t, ignore_errors=True)
+
+
+def adb(*a, check=True):
+    r = subprocess.run(["adb", *a], capture_output=True, text=True)
+    if check and r.returncode != 0:
+        die("adb: " + (r.stderr or r.stdout).strip())
+    return r.stdout
+
+
+def need_phone():
+    if adb("get-state", check=False).strip() != "device":
+        die("không thấy điện thoại: cắm cáp, hoặc `adb connect <ip>:5555` qua LAN/Tailscale")
+
+
+def cmd_run(name):
+    apk, pkg, label = build(name)
+    need_phone()
+    out = adb("install", "-r", "-g", apk, check=False)
+    if "Success" not in out:
+        die("cài không được:\n" + out)
+    adb("shell", "monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1")
+    print(f"Đã cài và mở '{label}' trên điện thoại ({pkg}).")
+
+
+def cmd_list():
+    if not os.path.isdir(STUDIO):
+        return print("Chưa có app nào. Tạo: pentaos-studio new <tên>")
+    for n in sorted(os.listdir(STUDIO)):
+        if os.path.isfile(os.path.join(STUDIO, n, "index.html")) or os.path.isdir(os.path.join(STUDIO, n, "src")):
+            print(n)
+
+
+def cmd_rm(name):
+    need_phone()
+    print(adb("uninstall", PREFIX + slug(name), check=False).strip())
+
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    if len(a) >= 2 and a[0] == "new":
+        kind = "kotlin" if "--kotlin" in a else "java" if "--java" in a else "web"
+        rest = [x for x in a[2:] if not x.startswith("--")]
+        cmd_new(a[1], rest[0] if rest else None, kind)
+    elif len(a) == 2 and a[0] == "run":
+        cmd_run(a[1])
+    elif len(a) == 2 and a[0] == "build":
+        print(build(a[1])[0])
+    elif a == ["list"]:
+        cmd_list()
+    elif len(a) == 2 and a[0] == "rm":
+        cmd_rm(a[1])
+    else:
+        print(__doc__)
+        sys.exit(1)

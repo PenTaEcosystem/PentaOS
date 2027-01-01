@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=PentaKuru · Ghi chú
+Exec=/home/pentaos/.local/bin/pentakuru-action notes
+Icon=/home/pentaos/.local/opt/pentakuru/pentakuru-icon.png
+NoDisplay=true
+X-KDE-Shortcuts=Alt+N

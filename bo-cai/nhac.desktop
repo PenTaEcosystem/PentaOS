@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=PentaOS đang dùng thử
+Exec=/usr/local/lib/penta-bo-cai/penta-hoi nhac
+X-KDE-autostart-phase=2

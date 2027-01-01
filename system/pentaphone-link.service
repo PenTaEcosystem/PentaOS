@@ -1,0 +1,11 @@
+[Unit]
+Description=PentaOS phone link (LAN pairing + chat for phones)
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 %h/pentaos-shell/bin/pentaphone-link
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

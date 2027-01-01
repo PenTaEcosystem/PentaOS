@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Frappe Store
+GenericName=Kho ứng dụng Frappe
+Comment=ERPNext, Frappe HR, CRM và các app trên nền Frappe
+Exec=/home/pentaos/pentaos-shell/bin/penta-store-launch --frappe
+Icon=frappe-store
+Categories=System;PackageManager;
+Keywords=store;app;kho;frappe;erpnext;erp;crm;
+StartupWMClass=frappe-store
+X-PentaApp=true

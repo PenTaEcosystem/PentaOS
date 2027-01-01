@@ -1,0 +1,9 @@
+#!/bin/bash
+# Phiên chỉ có màn hình thiết lập lần đầu. Tắt khi phần quản trị mở lại màn hình đăng nhập.
+D=/usr/local/lib/penta-lan-dau
+if [ "${1:-}" = ui ]; then
+    export QML_XHR_ALLOW_FILE_READ=1 QT_QUICK_CONTROLS_STYLE=Basic
+    export QT_IM_MODULES=compose QT_IM_MODULE=compose      # tắt bộ gõ tiếng Việt: tên và mật khẩu gõ không dấu
+    exec qml6 "$D/ui/Main.qml"
+fi
+exec kwin_wayland --no-lockscreen --no-global-shortcuts --no-kactivities --exit-with-session "$D/penta-lan-dau-phien ui"

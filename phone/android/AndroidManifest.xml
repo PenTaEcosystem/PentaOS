@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- PentaAI cho điện thoại: khung chat hệ thống, dùng AI của máy tính PentaOS. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="vn.pentaos.ai"
+    android:versionCode="16"
+    android:versionName="0.16">
+
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />
+    <!-- Dock xếp app theo thời gian dùng; cấp bằng: appops set vn.pentaos.ai GET_USAGE_STATS allow -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
+    <uses-permission android:name="android.permission.SET_WALLPAPER" />
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
+    <application
+        android:label="PentaOS"
+        android:icon="@mipmap/ic_launcher"
+        android:usesCleartextTraffic="true"
+        android:allowBackup="false">
+
+        <!-- Màn hình chính PentaOS (thay launcher của máy). -->
+        <activity
+            android:name=".HomeActivity"
+            android:exported="true"
+            android:theme="@style/Home"
+            android:launchMode="singleTask"
+            android:stateNotNeeded="true"
+            android:clearTaskOnLaunch="true"
+            android:resumeWhilePausing="true"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize|stateHidden"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard|uiMode|density">
+            <intent-filter>
+                <action android:name="vn.pentaos.ai.SET_STILL" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- Khung chat nổi phía dưới màn hình, như PentaAI trên Linux. -->
+        <!-- Biểu tượng PentaOS sau khi cài APK: kết nối với máy tính qua Wi-Fi rồi đặt làm màn hình chính. -->
+        <activity
+            android:name=".SetupActivity"
+            android:label="PentaOS"
+            android:exported="true"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name=".ChatActivity"
+            android:label="PentaAI"
+            android:exported="true"
+            android:theme="@style/Panel"
+            android:launchMode="singleTask"
+            android:taskAffinity="vn.pentaos.ai.panel"
+            android:excludeFromRecents="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard|uiMode">
+            <!-- Không có biểu tượng app riêng: PentaAI là một phần của hệ thống. -->
+            <!-- Trợ lý mặc định: giữ nút nguồn / vuốt góc dưới. -->
+            <intent-filter>
+                <action android:name="android.intent.action.ASSIST" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <!-- Máy tính ghép nối: gửi mã và địa chỉ qua extra token / hosts. -->
+            <intent-filter>
+                <action android:name="vn.pentaos.ai.PAIR" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- Hình nền động PentaOS. -->
+        <service
+            android:name=".PentaWallpaper"
+            android:exported="true"
+            android:label="PentaOS động"
+            android:permission="android.permission.BIND_WALLPAPER">
+            <intent-filter>
+                <action android:name="android.service.wallpaper.WallpaperService" />
+            </intent-filter>
+            <meta-data android:name="android.service.wallpaper" android:resource="@xml/wallpaper" />
+        </service>
+
+        <!-- Ô PentaAI trong bảng thông báo. -->
+        <service
+            android:name=".ChatTile"
+            android:exported="true"
+            android:label="PentaAI"
+            android:icon="@drawable/ic_tile"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

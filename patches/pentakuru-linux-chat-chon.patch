@@ -1,0 +1,580 @@
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -170,6 +170,13 @@
+     }
+ }
+ 
++/// Các lựa chọn đang hiện dưới tin nhắn thứ `message` trong khung chat.
++struct ChatOffer {
++    message: usize,
++    offer: watch_offer::Offer,
++    picked: Option<usize>,
++}
++
+ struct PentaKuru {
+     solid: geometry::Solid,
+     prefs: Preferences,
+@@ -214,6 +221,9 @@
+     watch_offer_job: Option<system::Job<Result<(String, watch_offer::Offer), String>>>,
+     /// Danh sách đang chờ đồng hồ chọn, kèm mã tác vụ.
+     watch_offer: Option<(String, watch_offer::Offer)>,
++    chat_offer_job: Option<system::Job<Result<(String, watch_offer::Offer), String>>>,
++    /// Danh sách hiện thành nút bấm ngay trong khung chat.
++    chat_offer: Option<ChatOffer>,
+ 
+     // Trạng thái AI
+     ai_prompt: String,
+@@ -409,6 +419,8 @@
+             watch_task_id: None,
+             watch_offer_job: None,
+             watch_offer: None,
++            chat_offer_job: None,
++            chat_offer: None,
+ 
+             ai_prompt: String::new(),
+             ai_history: Vec::new(),
+@@ -634,7 +646,7 @@
+                     }
+                 }
+                 "ai" | "ai-chat" | "ai-long" | "ai-error" | "ai-menu" | "ai-menu-compact"
+-                | "ai-bubble" | "ai-companion" | "ai-cjk" => {
++                | "ai-bubble" | "ai-companion" | "ai-cjk" | "ai-choices" => {
+                     app.ai_open = kind != "ai-bubble";
+                     app.ai_history_expanded =
+                         matches!(kind, "ai-chat" | "ai-long" | "ai-menu" | "ai-cjk");
+@@ -677,6 +689,37 @@
+                             },
+                         ];
+                     }
++                    if kind == "ai-choices" {
++                        app.ai_history.push(ai::Message {
++                            role: ai::Role::User,
++                            text: "playlist".into(),
++                            images: Vec::new(),
++                        });
++                        let names = [
++                            ("Nhạc buổi sáng", 19),
++                            ("Tuyển tập học tiếng Trung qua bài hát", 19),
++                            ("zenyu", 5),
++                            ("Lofi Chill (Tự do như cơn gió, một nhành hoa…)", 10),
++                            ("Rap", 1),
++                            ("Nhạc không lời", 11),
++                            ("日本の歌", 23),
++                        ];
++                        let list = names
++                            .iter()
++                            .map(|(name, track_count)| watch_offer::Playlist {
++                                id: 0,
++                                name: (*name).into(),
++                                track_count: *track_count,
++                            })
++                            .collect();
++                        app.show_chat_offer(
++                            "Chọn playlist:".into(),
++                            watch_offer::Offer::Playlists(list),
++                        );
++                        if let Some(offer) = &mut app.chat_offer {
++                            offer.picked = Some(2);
++                        }
++                    }
+                     if kind == "ai-long" {
+                         app.ai_prompt = "Nội dung rất dài cần được cuộn bên trong ô nhập, vẫn giữ nút gửi hiển thị. ".repeat(30);
+                         app.ai_history.push(ai::Message {
+@@ -948,6 +991,27 @@
+         let has_music_mcp = !self.prefs.integrations.resolved_music_key().is_empty();
+         let has_clip_mcp = !self.prefs.integrations.resolved_clip_key().is_empty();
+         if self.ai_attached_files.is_empty()
++            && self.watch_task_id.is_none()
++            && let Some(request) = watch_offer::parse_chat(&prompt)
++            && match &request {
++                watch_offer::Request::Clip { .. } => has_clip_mcp,
++                _ => has_music_mcp,
++            }
++        {
++            self.ai_history.push(ai::Message {
++                role: ai::Role::User,
++                text: prompt,
++                images: Vec::new(),
++            });
++            self.ai_prompt.clear();
++            self.ai_status = Some("Đang lấy danh sách…".into());
++            let settings = self.prefs.integrations.clone();
++            self.chat_offer_job = Some(system::Job::spawn(ctx, move || {
++                watch_offer::fetch(&settings, request)
++            }));
++            return;
++        }
++        if self.ai_attached_files.is_empty()
+             && let Some(media_cmd) = mcp_media::parse_direct_command(&prompt, true, true)
+         {
+             match &media_cmd {
+@@ -1243,6 +1307,8 @@
+         };
+         let watch_hint = if self.watch_task_id.is_some() {
+             watch_offer::AI_HINT
++        } else if !has_note_prefix {
++            watch_offer::CHAT_HINT
+         } else {
+             ""
+         };
+@@ -1277,6 +1343,80 @@
+         }
+     }
+ 
++    fn ai_working(&self) -> bool {
++        self.ai_job.is_some()
++            || self.music_mcp_job.is_some()
++            || self.clip_mcp_job.is_some()
++            || self.chat_offer_job.is_some()
++    }
++
++    /// Hiện câu hỏi kèm các nút chọn; bong bóng nhỏ không đủ chỗ nên mở rộng khung chat.
++    fn show_chat_offer(&mut self, text: String, offer: watch_offer::Offer) {
++        self.ai_history.push(ai::Message {
++            role: ai::Role::Assistant,
++            text,
++            images: Vec::new(),
++        });
++        self.chat_offer = Some(ChatOffer {
++            message: self.ai_history.len() - 1,
++            offer,
++            picked: None,
++        });
++        self.ai_open = true;
++        self.ai_history_expanded = true;
++    }
++
++    fn pick_chat_offer(&mut self, ctx: &egui::Context, index: usize) {
++        use watch_offer::Offer;
++        let Some(chosen) = &mut self.chat_offer else {
++            return;
++        };
++        chosen.picked = Some(index);
++        let reply = match chosen.offer.clone() {
++            Offer::Playlists(list) => {
++                let Some(playlist) = list.get(index) else {
++                    return;
++                };
++                if let watch_offer::Request::Music { tool, arguments } =
++                    watch_offer::open_playlist(playlist)
++                {
++                    let label = format!("Đang mở playlist {}…", playlist.name.trim());
++                    self.run_music_mcp_tool(ctx, &tool, arguments, &label);
++                }
++                return;
++            }
++            Offer::Words(words) => {
++                if let Some(word) = words.get(index) {
++                    self.ai_prompt = format!("Anh chọn: {word}");
++                    self.send_ai_prompt(ctx);
++                }
++                return;
++            }
++            Offer::Tracks(tracks) => {
++                let Some(track) = tracks.get(index) else {
++                    return;
++                };
++                let playing = format!("Đang phát: {} — {}", track.title, track.artist);
++                self.mini_music.load_and_play_at(tracks, index, ctx);
++                self.mini_music.status.clone().unwrap_or(playing)
++            }
++            Offer::Videos(list) => {
++                let Some(video) = list.get(index) else {
++                    return;
++                };
++                match integrations::clip_open_pip(&video.video_id, &video.title) {
++                    Ok(()) => format!("Đang mở video: {}", video.title),
++                    Err(error) => format!("Không mở được Video PiP: {error}"),
++                }
++            }
++        };
++        self.ai_history.push(ai::Message {
++            role: ai::Role::Assistant,
++            text: reply,
++            images: Vec::new(),
++        });
++    }
++
+     /// Hỏi MCP lấy danh sách; xong thì `poll_watch_commands` gửi về đồng hồ.
+     fn ask_watch_offer(&mut self, ctx: &egui::Context, request: watch_offer::Request) {
+         let settings = self.prefs.integrations.clone();
+@@ -1376,10 +1516,7 @@
+         st.control.busy = self.ai_job.is_some();
+         if let Some(id) = &self.watch_task_id {
+             let cancelled = st.control.get(id).is_some_and(|task| task.cancel_requested);
+-            let working = self.ai_job.is_some()
+-                || self.music_mcp_job.is_some()
+-                || self.clip_mcp_job.is_some()
+-                || self.watch_offer_job.is_some();
++            let working = self.ai_working() || self.watch_offer_job.is_some();
+             if !cancelled && working {
+                 let status = self
+                     .ai_status
+@@ -1425,6 +1562,7 @@
+         self.music_mcp_job = None;
+         self.clip_mcp_job = None;
+         self.watch_offer_job = None;
++        self.chat_offer_job = None;
+         self.ai_status = None;
+     }
+ 
+@@ -1844,6 +1982,19 @@
+             }
+         }
+ 
++        if let Some(res) = system::take(&mut self.chat_offer_job) {
++            self.ai_status = None;
++            self.ai_bubble_dismissed = false;
++            match res {
++                Ok((question, offer)) => self.show_chat_offer(format!("{question}:"), offer),
++                Err(error) => self.ai_history.push(ai::Message {
++                    role: ai::Role::Assistant,
++                    text: format!("Lỗi: {error}"),
++                    images: Vec::new(),
++                }),
++            }
++        }
++
+         if let Some(res) = system::take(&mut self.clip_mcp_job) {
+             self.ai_status = None;
+             self.ai_bubble_dismissed = false;
+@@ -2083,6 +2234,16 @@
+                             images: Vec::new(),
+                         });
+                         self.send_watch_offer(&question, offer);
++                    } else if let Some((question, offer)) = watch_offer::extract_question(&reply) {
++                        let lead = reply.split("[[").next().unwrap_or_default().trim();
++                        let text = if lead.is_empty() {
++                            question
++                        } else if lead.contains(&question) {
++                            lead.to_owned()
++                        } else {
++                            format!("{lead}\n\n{question}")
++                        };
++                        self.show_chat_offer(text, offer);
+                     } else {
+                         let (after_media, media_cmd) = mcp_media::extract_ai_media_tags(&reply);
+                         let (clean_reply, task_actions) = ai::extract_ai_task_actions(&after_media);
+@@ -2120,8 +2281,7 @@
+             }
+         }
+ 
+-        let ai_busy =
+-            self.ai_job.is_some() || self.music_mcp_job.is_some() || self.clip_mcp_job.is_some();
++        let ai_busy = self.ai_working();
+         let thinking = ai_busy || self.thinking_light.active();
+         self.pacer.wait(
+             ctx.cumulative_frame_nr(),
+@@ -3043,7 +3203,7 @@
+             Some("mini-music-picker") => [368.0, 268.0],
+             Some("mini-music-disc") => [64.0, 64.0],
+             Some("search-results") => [540.0, 216.0],
+-            Some("ai-chat" | "ai-menu" | "ai-cjk") => [540.0, 480.0],
++            Some("ai-chat" | "ai-menu" | "ai-cjk" | "ai-choices") => [540.0, 480.0],
+             Some("ai-error") => [540.0, 160.0],
+             Some("ai-menu-compact") => [540.0, 220.0],
+             Some("ai-long") => [320.0, 360.0],
+@@ -3402,6 +3562,50 @@
+     }
+ 
+     #[test]
++    fn chat_choices_are_buttons_that_can_be_clicked() {
++        let ctx = egui::Context::default();
++        let mut app = PentaKuru::new(
++            &eframe::CreationContext::_new_kittest(ctx.clone()),
++            None,
++            true,
++        );
++        let list = ["zenyu", "Rap", "Lofi"]
++            .map(|name| watch_offer::Playlist {
++                id: 232,
++                name: name.into(),
++                track_count: 5,
++            })
++            .to_vec();
++        app.show_chat_offer("Chọn playlist:".into(), watch_offer::Offer::Playlists(list));
++        assert!(app.ai_open && app.ai_history_expanded);
++        app.ai_focus = 0;
++        let size = Vec2::new(540.0, 480.0);
++        let mut found = None;
++        for _ in 0..3 {
++            let output = render_chat(&mut app, &ctx, size, vec![]);
++            let text = text_in_shapes(&output.shapes);
++            assert!(text.contains("zenyu") && text.contains("5 bài"), "{text}");
++            assert!(!text.contains("232") && !text.contains("Thêm vào ghi chú"));
++            found = output.shapes.iter().find_map(|shape| match &shape.shape {
++                egui::Shape::Text(t) if t.galley.job.text == "Rap" => Some(t.pos),
++                _ => None,
++            });
++        }
++        click_chat(&mut app, &ctx, found.unwrap() + Vec2::splat(5.0));
++        assert_eq!(app.chat_offer.as_ref().unwrap().picked, Some(1));
++        assert_eq!(app.ai_status.as_deref(), Some("Đang mở playlist Rap…"));
++        app.cancel_ai();
++
++        // Câu hỏi của AI: bấm nút là trả lời, không phải gõ lại.
++        app.show_chat_offer(
++            "Màu nào?".into(),
++            watch_offer::Offer::Words(vec!["Đỏ".into(), "Xanh".into()]),
++        );
++        app.pick_chat_offer(&ctx, 1);
++        assert_eq!(app.ai_prompt, "Anh chọn: Xanh");
++    }
++
++    #[test]
+     fn chat_right_click_opens_contextual_menus_and_escape_dismisses_them() {
+         let ctx = egui::Context::default();
+         let mut app = PentaKuru::new(
+--- a/src/panels.rs
++++ b/src/panels.rs
+@@ -2289,8 +2289,7 @@
+     pub(super) fn ai_reply_bubble_contents(&mut self, ui: &mut egui::Ui) {
+         let ctx = ui.ctx().clone();
+         let preview = self.ai_bubble_preview();
+-        let busy =
+-            self.ai_job.is_some() || self.music_mcp_job.is_some() || self.clip_mcp_job.is_some();
++        let busy = self.ai_working();
+         let max_w = ui.available_width().max(180.0);
+ 
+         let mut bubble_menu_open = false;
+@@ -2535,7 +2534,7 @@
+             .rev()
+             .find(|m| m.role == ai::Role::Assistant);
+ 
+-        if self.ai_job.is_some() || self.music_mcp_job.is_some() || self.clip_mcp_job.is_some() {
++        if self.ai_working() {
+             return BubblePreview {
+                 tone: BubbleTone::Busy,
+                 title: latest_user.unwrap_or_else(|| "Đang xử lý…".into()),
+@@ -2579,7 +2578,11 @@
+             let is_err =
+                 reply.text.starts_with("Lỗi:") || reply.text.starts_with("Không thực hiện được");
+             let (mut body, mut truncated) = compact_bubble_text(&reply.text, 4, 220);
+-            if !reply.images.is_empty() {
++            let has_choices = self
++                .chat_offer
++                .as_ref()
++                .is_some_and(|offer| offer.message + 1 == self.ai_history.len());
++            if !reply.images.is_empty() || has_choices {
+                 truncated = true;
+             }
+             if let Some(status) = &self.ai_status {
+@@ -2831,6 +2834,7 @@
+             show_context_menu(&header, egui::Id::new("chat-header-menu"), |ui| {
+                 self.chat_menu(ui, &mut open, &mut reset)
+             });
++            let mut picked = None;
+             egui::ScrollArea::vertical()
+                 .id_salt("chat-history")
+                 .auto_shrink([false, false])
+@@ -2839,6 +2843,10 @@
+                 .show(ui, |ui| {
+                     ui.set_width(ui.available_width());
+                     for (index, message) in self.ai_history.iter().enumerate() {
++                        let offer = self
++                            .chat_offer
++                            .as_ref()
++                            .filter(|offer| offer.message == index);
+                         ui.push_id(index, |ui| {
+                             let message_frame = egui::Frame::new()
+                                 .fill(if message.role == ai::Role::User {
+@@ -2859,7 +2867,9 @@
+                                         },
+                                     );
+                                     theme::render_markdown(ui, &message.text);
+-                                    if message.role == ai::Role::Assistant
++                                    if let Some(offer) = offer {
++                                        picked = choice_buttons(ui, offer, !busy).or(picked);
++                                    } else if message.role == ai::Role::Assistant
+                                         && ui.small_button("Thêm vào ghi chú đang chọn").clicked()
+                                     {
+                                         save_reply = Some(message.text.clone());
+@@ -2918,6 +2928,9 @@
+                         );
+                     }
+                 });
++            if let Some(index) = picked {
++                self.pick_chat_offer(&ctx, index);
++            }
+         }
+ 
+         (open, reset, attach, save_reply)
+@@ -3243,6 +3256,8 @@
+ 
+     fn reset_chat(&mut self) {
+         self.ai_history.clear();
++        self.chat_offer = None;
++        self.chat_offer_job = None;
+         self.ai_status = None;
+         self.ai_prompt.clear();
+         self.ai_attached_files.clear();
+@@ -3253,6 +3268,52 @@
+     }
+ }
+ 
++/// Các lựa chọn thành nút: playlist và câu hỏi của AI xếp hai cột, bài hát / video một cột.
++fn choice_buttons(ui: &mut egui::Ui, offer: &crate::ChatOffer, enabled: bool) -> Option<usize> {
++    use crate::watch_offer::Offer;
++    let choices = offer.offer.choices();
++    let two = matches!(offer.offer, Offer::Playlists(_) | Offer::Words(_));
++    let columns = if two && ui.available_width() > 380.0 {
++        2
++    } else {
++        1
++    };
++    let gap = 6.0;
++    let width = (ui.available_width() - gap * (columns - 1) as f32) / columns as f32;
++    let mut picked = None;
++    ui.add_space(2.0);
++    for (row, items) in choices.chunks(columns).enumerate() {
++        ui.horizontal(|ui| {
++            ui.spacing_mut().item_spacing.x = gap;
++            for (column, choice) in items.iter().enumerate() {
++                let index = row * columns + column;
++                let button = egui::Button::new(egui::RichText::new(&choice.title).size(13.0))
++                    .right_text(
++                        egui::RichText::new(&choice.note)
++                            .size(11.5)
++                            .color(theme::MUTED),
++                    )
++                    .truncate()
++                    .corner_radius(8)
++                    .min_size(Vec2::new(width, 32.0));
++                let button = if offer.picked == Some(index) {
++                    button.stroke(Stroke::new(1.5, Color32::from_rgb(96, 165, 250)))
++                } else {
++                    button
++                };
++                let response = ui
++                    .add_enabled_ui(enabled, |ui| ui.add_sized([width, 32.0], button))
++                    .inner
++                    .on_hover_text(&choice.title);
++                if response.clicked() {
++                    picked = Some(index);
++                }
++            }
++        });
++    }
++    picked
++}
++
+ #[derive(Clone, Copy, PartialEq, Eq)]
+ enum BubbleTone {
+     Success,
+--- a/src/watch_offer.rs
++++ b/src/watch_offer.rs
+@@ -123,6 +123,28 @@
+         .and_then(tool_request)
+ }
+ 
++/// Khung chat trên máy: chỉ hỏi lại khi chưa nói playlist nào, hoặc nói rõ là muốn chọn.
++/// "nhạc", "playlist zenyu"… vẫn phát ngay như trước.
++pub fn parse_chat(goal: &str) -> Option<Request> {
++    let text = goal.to_lowercase();
++    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
++    let unaccented = [
++        "mo playlist",
++        "chon playlist",
++        "xem playlist",
++        "playlist cua anh",
++        "playlist cua toi",
++        "mo playlist cua anh",
++        "mo playlist cua toi",
++    ];
++    if unaccented.contains(&text.trim_end_matches(['.', '!', '?'])) {
++        return Some(Request::Playlists);
++    }
++    parse(goal).filter(|request| {
++        *request == Request::Playlists || text.split(' ').any(|word| word == "chọn")
++    })
++}
++
+ fn tool_request(command: MediaCommand) -> Option<Request> {
+     match command {
+         MediaCommand::MusicTool {
+@@ -186,6 +208,9 @@
+ /// Thêm vào lời dặn AI khi yêu cầu đến từ đồng hồ.
+ pub const AI_HINT: &str = "\nYÊU CẦU NÀY ĐẾN TỪ ĐỒNG HỒ: trả lời một câu ngắn dưới 80 ký tự, không Markdown. Nếu cần người dùng chọn (nhiều kết quả, thiếu thông tin), đừng đoán: gắn đúng 1 thẻ ở cuối [[CHON:câu hỏi ngắn|lựa chọn 1|lựa chọn 2]] với 2 đến 12 lựa chọn, mỗi lựa chọn dưới 60 ký tự, và không gắn thẻ nào khác.";
+ 
++/// Lời dặn AI cho khung chat trên máy: thẻ này hiện thành nút bấm.
++pub const CHAT_HINT: &str = "\nKhi cần người dùng chọn một trong nhiều thứ, đừng liệt kê dài dòng hay in mã id: viết một câu ngắn rồi gắn đúng 1 thẻ ở cuối [[CHON:câu hỏi ngắn|lựa chọn 1|lựa chọn 2]] (2 đến 12 lựa chọn, mỗi lựa chọn dưới 60 ký tự, không kèm thẻ nào khác); app sẽ hiện thành nút bấm.";
++
+ /// `[[CHON:câu hỏi|A|B]]` trong câu trả lời của AI.
+ pub fn extract_question(reply: &str) -> Option<(String, Offer)> {
+     let inner = reply.split_once("[[CHON:")?.1.split_once("]]")?.0;
+@@ -260,6 +285,30 @@
+     }
+ 
+     #[test]
++    fn desktop_chat_asks_only_when_nothing_specific_was_named() {
++        for text in [
++            "playlist",
++            "Mở playlist của tôi",
++            "mo playlist",
++            "Chọn playlist.",
++        ] {
++            assert_eq!(parse_chat(text), Some(Request::Playlists), "{text}");
++        }
++        for text in ["Chọn nhạc", "video về mèo cho anh chọn"] {
++            assert!(parse_chat(text).is_some(), "{text}");
++        }
++        for text in [
++            "nhạc",
++            "nhạc chill",
++            "playlist zenyu",
++            "video",
++            "playlist là gì",
++        ] {
++            assert_eq!(parse_chat(text), None, "{text}");
++        }
++    }
++
++    #[test]
+     fn ai_questions_become_choices() {
+         let (question, offer) =
+             extract_question("Anh muốn mở cái nào?\n[[CHON:Mở ghi chú nào?|Họp|Ý tưởng| ]]")
+--- a/src/mcp_media.rs
++++ b/src/mcp_media.rs
+@@ -128,12 +128,26 @@
+     let tracks: Vec<Track> = serde_json::from_value(val["tracks"].clone()).unwrap_or_default();
+     let reply = val["ai_reply"]
+         .as_str()
+-        .filter(|s| !s.trim().is_empty())
++        .map(without_id_dump)
++        .filter(|s| !s.is_empty())
+         .map(str::to_owned)
+         .unwrap_or_else(|| format!("Đã tải {} bài hát từ Penta Music.", tracks.len()));
+     Ok(MusicResponse { tracks, reply })
+ }
+ 
++/// Penta Music nối thêm "Danh sách 13 playlist…: 'A' (id=232, 19 bài), …" cho AI đọc; người dùng không cần.
++fn without_id_dump(reply: &str) -> &str {
++    let Some(id) = reply.find("(id=") else {
++        return reply.trim();
++    };
++    let head = &reply[..id];
++    let cut = head
++        .rfind("Danh sách ")
++        .or_else(|| head.rfind('\n'))
++        .unwrap_or(0);
++    head[..cut].trim()
++}
++
+ /// Như trên nhưng trả nguyên dữ liệu (ví dụ danh sách playlist).
+ pub fn music_mcp_value(
+     endpoint: &str,
+@@ -2260,6 +2274,14 @@
+     }
+ 
+     #[test]
++    fn playlist_ids_never_reach_the_chat() {
++        let raw = "Đã mở 12 ca khúc!\nDanh sách 2 playlist hiện có: 'A' (id=232, 19 bài), 'B' (id=1, 2 bài).";
++        assert_eq!(without_id_dump(raw), "Đã mở 12 ca khúc!");
++        assert_eq!(without_id_dump("'A' (id=232, 19 bài)"), "");
++        assert_eq!(without_id_dump(" Đang phát. "), "Đang phát.");
++    }
++
++    #[test]
+     fn playlist_end_detection_and_append_discovered_tracks() {
+         let ctx = egui::Context::default();
+         let mut st = MiniMusicState {

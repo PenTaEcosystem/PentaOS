@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=PentaKuru · Hỏi AI
+Exec=/home/pentaos/.local/bin/pentakuru-action ai
+Icon=/home/pentaos/.local/opt/pentakuru/pentakuru-icon.png
+NoDisplay=true
+X-KDE-Shortcuts=Alt+A

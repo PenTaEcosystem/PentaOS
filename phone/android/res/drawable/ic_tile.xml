@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Logo PentaOS một màu (như thanh trên máy tính): ngũ giác, một múi tô, tâm là vòng tròn rỗng. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M12,9.6 L12,2.4 L21.13,9.03 L14.28,11.26 A2.4,2.4 0 0,0 12,9.6 Z" />
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.4" android:strokeLineJoin="round"
+        android:pathData="M12,2.4 L21.13,9.03 L17.64,19.77 L6.36,19.77 L2.87,9.03 Z
+                          M12,9.6 L12,2.4 M14.28,11.26 L21.13,9.03 M13.41,13.94 L17.64,19.77
+                          M10.59,13.94 L6.36,19.77 M9.72,11.26 L2.87,9.03" />
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.2"
+        android:pathData="M12,9.6 A2.4,2.4 0 1,1 11.99,9.6 Z" />
+</vector>

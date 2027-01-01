@@ -1,0 +1,8 @@
+#!/bin/bash
+# Mở màn hình hỏi, hoặc phần cài khi có tham số "cai". "nhac" là dòng nhắc lúc dùng thử.
+# Giao diện tự đọc mã ở /run/penta-bo-cai/ma nên cần quyền đọc tệp; mã không nằm trong dòng lệnh.
+D=/usr/local/lib/penta-bo-cai/ui
+TEP=Main.qml; [ "${1:-}" != nhac ] || TEP=Nhac.qml
+export QML_XHR_ALLOW_FILE_READ=1 QT_QUICK_CONTROLS_STYLE=Basic
+export QT_IM_MODULES=compose QT_IM_MODULE=compose      # tắt bộ gõ tiếng Việt: nó giữ chữ đang gõ làm nút không sáng
+exec qml6 "$D/$TEP" -- "${1:-hoi}"

@@ -1,0 +1,602 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index c000a04..1b73ddb 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -519,6 +519,15 @@ version = "2.13.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
+ 
++[[package]]
++name = "block-buffer"
++version = "0.10.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71"
++dependencies = [
++ "generic-array",
++]
++
+ [[package]]
+ name = "block2"
+ version = "0.5.1"
+@@ -848,6 +857,15 @@ version = "3.0.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "7704b5fdd17b18ae31c4c1da5a2e0305a2bf17b5249300a9ee9ed7b72114c636"
+ 
++[[package]]
++name = "cpufeatures"
++version = "0.2.17"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "59ed5838eebb26a2bb2e58f6d5b5316989ae9d08bab10e0e6d103e656d1b0280"
++dependencies = [
++ "libc",
++]
++
+ [[package]]
+ name = "crc32fast"
+ version = "1.5.6"
+@@ -912,6 +930,16 @@ version = "0.2.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
+ 
++[[package]]
++name = "crypto-common"
++version = "0.1.7"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a"
++dependencies = [
++ "generic-array",
++ "typenum",
++]
++
+ [[package]]
+ name = "ctor"
+ version = "0.10.1"
+@@ -956,6 +984,16 @@ dependencies = [
+  "unicode-xid",
+ ]
+ 
++[[package]]
++name = "digest"
++version = "0.10.7"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
++dependencies = [
++ "block-buffer",
++ "crypto-common",
++]
++
+ [[package]]
+ name = "dispatch"
+ version = "0.2.0"
+@@ -1446,6 +1484,16 @@ dependencies = [
+  "libc",
+ ]
+ 
++[[package]]
++name = "generic-array"
++version = "0.14.7"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a"
++dependencies = [
++ "typenum",
++ "version_check",
++]
++
+ [[package]]
+ name = "gethostname"
+ version = "1.1.0"
+@@ -3259,6 +3307,7 @@ dependencies = [
+  "image",
+  "serde",
+  "serde_json",
++ "sha2",
+  "slint",
+  "slint-build",
+  "ureq",
+@@ -3922,6 +3971,17 @@ dependencies = [
+  "serde_core",
+ ]
+ 
++[[package]]
++name = "sha2"
++version = "0.10.9"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
++dependencies = [
++ "cfg-if",
++ "cpufeatures",
++ "digest",
++]
++
+ [[package]]
+ name = "shlex"
+ version = "2.0.1"
+@@ -4624,6 +4684,12 @@ dependencies = [
+  "serde",
+ ]
+ 
++[[package]]
++name = "typenum"
++version = "1.20.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
++
+ [[package]]
+ name = "udev"
+ version = "0.9.3"
+diff --git a/Cargo.toml b/Cargo.toml
+index 94e2e0b..adad981 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -12,6 +12,7 @@ anyhow = "1"
+ image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+ serde = { version = "1", features = ["derive"] }
+ serde_json = "1"
++sha2 = "0.10"
+ slint = "1"
+ ureq = "2"
+ 
+diff --git a/catalog/penta.json b/catalog/penta.json
+index fd58dff..0a8e9e1 100644
+--- a/catalog/penta.json
++++ b/catalog/penta.json
+@@ -20,7 +20,8 @@
+      "summary": "Bạn đồng hành trên desktop: ghi chú, Kanban, chat AI, đọc giọng nói.",
+      "description": "Trợ lý lõi của PentaOS, viết bằng Rust. Khối ngũ giác nổi trên màn hình cho phép ghi chú, tìm nhanh, dịch, sửa chính tả và chat AI mà không rời việc đang làm. Bản Full có tích hợp LibreOffice, bản Lite gọn nhẹ hơn.",
+      "features": ["Ghi chú và Kanban", "Chat AI, tìm kiếm nhanh, sửa chính tả", "Đọc văn bản bằng Edge TTS", "Penta Music và Penta Clip", "Chạy trên Windows, macOS và Linux"],
+-     "action": {"kind": "desktop", "id": "pentakuru"}},
++     "action": {"kind": "desktop", "id": "pentakuru",
++                "install": {"asset": "PentaKuru-Full-Linux-x86_64.tar.gz", "bin": "pentakuru", "icon": "pentakuru-icon.png"}}},
+     {"id": "sally", "name": "Sally", "category": "assistant", "license": "GPL-3.0", "repo": "https://github.com/PenTaEcosystem/Sally",
+      "summary": "Ghi biên bản và dịch trực tiếp cuộc họp.",
+      "description": "Cửa sổ nổi gọn nhẹ thu âm hệ thống và micro, hiện lời gốc phía trên bản dịch trực tiếp, rồi lưu cuộc họp thành file Markdown.",
+diff --git a/src/catalog.rs b/src/catalog.rs
+index f43c522..4d4c7c7 100644
+--- a/src/catalog.rs
++++ b/src/catalog.rs
+@@ -81,8 +81,12 @@ pub struct App {
+ #[derive(Debug, Clone, PartialEq, Deserialize)]
+ #[serde(tag = "kind", rename_all = "lowercase")]
+ pub enum Action {
+-    /// App có file .desktop trên máy
+-    Desktop { id: String },
++    /// App có file .desktop trên máy; có `install` thì Store tự tải và cài được
++    Desktop {
++        id: String,
++        #[serde(default)]
++        install: Option<Prebuilt>,
++    },
+     /// Thành phần của bộ Penta Business, cài bằng `penta-suite`
+     Suite { parts: Vec<String>, url: String },
+     /// App chạy trên máy chủ Frappe dùng chung, cài bằng `penta-frappe add <app>`
+@@ -91,6 +95,17 @@ pub enum Action {
+     Link,
+ }
+ 
++/// Bản dựng sẵn trên GitHub Releases (kèm SHA256SUMS.txt).
++#[derive(Debug, Clone, PartialEq, Deserialize)]
++pub struct Prebuilt {
++    /// Tên file .tar.gz trong bản phát hành
++    pub asset: String,
++    /// File chạy trong gói
++    pub bin: String,
++    /// Icon trong gói
++    pub icon: String,
++}
++
+ impl App {
+     /// `owner/repo` viết thường.
+     pub fn repo_key(&self) -> Option<String> {
+diff --git a/src/main.rs b/src/main.rs
+index 83db62b..1d70864 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -2,15 +2,17 @@
+ //!   penta-store             Penta Store: app của hệ sinh thái Penta
+ //!   penta-store --frappe    Frappe Store: app trên nền Frappe
+ //!   penta-store update      cho penta-update gọi theo lịch (không mở giao diện)
++//!   penta-store --installed in JSON các app của hai kho đang có trên máy (PentaKuru đọc)
+ //!
+ //! Biến môi trường: PENTA_THEME=light dùng nền sáng, PENTA_STORE_OFFLINE=1 không gọi GitHub.
+ //! Chụp giao diện để kiểm tra: PENTA_SNAPSHOT=ra.png PENTA_SIZE=1280x860
+ //! [PENTA_OPEN=<id> | PENTA_NAV=<nhóm> | PENTA_QUERY=<chữ>] [PENTA_SCROLL=<px>]
+ mod catalog;
+ mod github;
++mod install;
+ mod system;
+ 
+-use catalog::{Action, App, Catalog, Category, Kind};
++use catalog::{Action, App, Catalog, Category, Kind, Prebuilt};
+ use github::Repo;
+ use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
+ use std::cell::RefCell;
+@@ -34,6 +36,7 @@ enum Msg {
+ /// Việc chờ người dùng bấm đồng ý.
+ #[derive(Clone)]
+ enum Job {
++    Install { id: String, name: String, repo: String, pre: Prebuilt },
+     Add { name: String, parts: Vec<String> },
+     Start,
+     FrappeAdd { name: String, app: String, requires: String },
+@@ -83,6 +86,7 @@ impl Store {
+         match (&app.action, self.status(app)) {
+             (Action::Desktop { .. }, Status::Ready) => ("Mở", false, "Đã cài"),
+             (Action::Desktop { .. }, _) if app.repo.is_empty() => ("Cách cài", false, "Chưa có trên máy"),
++            (Action::Desktop { install: Some(_), .. }, _) => ("Cài đặt", true, ""),
+             (Action::Desktop { .. }, _) => ("Tải về", true, ""),
+             (Action::Suite { .. } | Action::Frappe { .. }, Status::Ready) => ("Mở", false, "Đang chạy"),
+             (Action::Suite { .. } | Action::Frappe { .. }, Status::Stopped) => ("Khởi động", false, "Đã cài, đang dừng"),
+@@ -212,6 +216,13 @@ fn render(ui: &AppWindow, s: &mut Store) {
+     }
+     ui.set_dlg_open(s.pending.is_some());
+     match &s.pending {
++        Some(Job::Install { id, name, .. }) => {
++            ui.set_dlg_title(format!("Cài {name}?").into());
++            ui.set_dlg_body(
++                format!("Store sẽ tải bản mới nhất từ GitHub, kiểm tra mã SHA-256 rồi cài vào ~/.local/opt/{id}. Không cần mật khẩu quản trị. Ghi chú và dữ liệu đã có được giữ nguyên.").into(),
++            );
++            ui.set_dlg_ok("Cài đặt".into());
++        }
+         Some(Job::Add { name, parts }) => {
+             ui.set_dlg_title(format!("Cài {name}?").into());
+             ui.set_dlg_body(
+@@ -269,12 +280,20 @@ fn act(ui: &AppWindow, s: &mut Store, id: &str) {
+     let Some(app) = s.catalog.get(id).cloned() else { return };
+     let status = s.status(&app);
+     match &app.action {
+-        Action::Desktop { id } if status == Status::Ready => {
++        Action::Desktop { id, .. } if status == Status::Ready => {
+             report(ui, s, system::launch_desktop(id), &format!("Đang mở {}…", app.name))
+         }
+         Action::Desktop { .. } if app.repo.is_empty() => {
+             toast(ui, s, &format!("{} đi kèm PentaOS. Chạy lại ~/pentaos-shell/install.sh để cài.", app.name))
+         }
++        Action::Desktop { id, install: Some(pre) } => {
++            if s.job_running {
++                toast(ui, s, "Đang có một việc chạy. Chờ xong rồi thử lại.");
++                return;
++            }
++            s.pending = Some(Job::Install { id: id.clone(), name: app.name.clone(), repo: app.repo.clone(), pre: pre.clone() });
++            render(ui, s);
++        }
+         Action::Desktop { .. } => {
+             report(ui, s, system::open_url(&format!("{}/releases", app.repo)), "Đang mở trang tải về…")
+         }
+@@ -329,6 +348,15 @@ fn uninstall(ui: &AppWindow, s: &mut Store, id: &str) {
+ fn run_job(tx: Sender<Msg>, job: Job) {
+     std::thread::spawn(move || {
+         let (start, result, done) = match &job {
++            Job::Install { id, name, repo, pre } => {
++                let label = format!("Đang cài {name}");
++                let _ = tx.send(Msg::Job(format!("{label}…")));
++                let r = install::install(&system::home(), id, name, repo, pre, |p| {
++                    let _ = tx.send(Msg::Job(format!("{label}: {p}")));
++                });
++                let done = r.as_ref().map(|tag| format!("{name} {tag} đã cài xong.")).unwrap_or_default();
++                (label, r.map(|_| ()), done)
++            }
+             Job::Add { name, parts } => {
+                 let label = format!("Đang cài {name}");
+                 let _ = tx.send(Msg::Job(format!("{label}…")));
+@@ -401,6 +429,33 @@ fn start_background(kind: Kind, catalog: &Catalog, tx: &Sender<Msg>) {
+     });
+ }
+ 
++/// App của cả hai kho đang có trên máy, kèm cách mở và đường dẫn icon.
++fn installed() -> serde_json::Value {
++    let mut out = Vec::new();
++    for kind in [Kind::Penta, Kind::Frappe] {
++        for app in kind.catalog().apps {
++            let status = match system::status(&app) {
++                Status::Ready => "ready",
++                Status::Stopped => "stopped",
++                Status::Update => "update",
++                Status::Missing | Status::Unknown => continue,
++            };
++            let (desktop, url) = match &app.action {
++                Action::Desktop { id, .. } => (id.as_str(), ""),
++                Action::Suite { url, .. } | Action::Frappe { url, .. } => ("", url.as_str()),
++                Action::Link => continue,
++            };
++            let name = format!("{}.png", app.id);
++            let icon = asset(&format!("icons/{name}")).and_then(|png| system::cache_icon(&name, png));
++            out.push(serde_json::json!({
++                "id": app.id, "name": app.name, "summary": app.summary, "store": kind.app_id(),
++                "status": status, "desktop": desktop, "url": url, "icon": icon,
++            }));
++        }
++    }
++    out.into()
++}
++
+ fn main() -> anyhow::Result<()> {
+     let args: Vec<String> = std::env::args().skip(1).collect();
+     if args.first().is_some_and(|a| a == "update") {
+@@ -408,6 +463,10 @@ fn main() -> anyhow::Result<()> {
+         println!("NONE");
+         return Ok(());
+     }
++    if args.first().is_some_and(|a| a == "--installed") {
++        println!("{}", installed());
++        return Ok(());
++    }
+     let kind = if args.iter().any(|a| a == "--frappe") { Kind::Frappe } else { Kind::Penta };
+     let catalog = kind.catalog();
+     let dark = !std::env::var("PENTA_THEME").is_ok_and(|v| v.eq_ignore_ascii_case("light"));
+diff --git a/src/system.rs b/src/system.rs
+index f82cfc9..c6f7d59 100644
+--- a/src/system.rs
++++ b/src/system.rs
+@@ -21,10 +21,20 @@ pub enum Status {
+     Unknown,
+ }
+ 
+-fn home() -> PathBuf {
++pub fn home() -> PathBuf {
+     PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+ }
+ 
++/// Ghi icon nhúng ra bộ nhớ đệm để app khác hiển thị được.
++pub fn cache_icon(name: &str, png: &[u8]) -> Option<PathBuf> {
++    let path = home().join(".cache/penta-store/icons").join(name);
++    if std::fs::metadata(&path).map(|m| m.len()).ok() != Some(png.len() as u64) {
++        std::fs::create_dir_all(path.parent()?).ok()?;
++        std::fs::write(&path, png).ok()?;
++    }
++    Some(path)
++}
++
+ pub fn penta_suite() -> Option<PathBuf> {
+     Some(home().join(".local/bin/penta-suite")).filter(|p| p.exists())
+ }
+@@ -100,7 +110,7 @@ fn port_open(url: &str) -> bool {
+ pub fn status(app: &App) -> Status {
+     match &app.action {
+         Action::Link => Status::Unknown,
+-        Action::Desktop { id } if has_desktop(id) => Status::Ready,
++        Action::Desktop { id, .. } if has_desktop(id) => Status::Ready,
+         Action::Desktop { .. } => Status::Missing,
+         Action::Frappe { app, .. } if !frappe_has(app) => Status::Missing,
+         Action::Frappe { url, .. } if port_open(url) => Status::Ready,
+diff --git a/src/install.rs b/src/install.rs
+new file mode 100644
+index 0000000..fa91162
+--- /dev/null
++++ b/src/install.rs
+@@ -0,0 +1,236 @@
++//! Cài app có bản dựng sẵn: tải từ GitHub Releases, đối chiếu SHA-256 rồi đặt vào ~/.local/opt/<id>.
++use crate::catalog::Prebuilt;
++use anyhow::{bail, ensure, Context, Result};
++use sha2::{Digest, Sha256};
++use std::fs;
++use std::io::{Read, Write};
++use std::path::{Path, PathBuf};
++use std::process::Command;
++use std::time::Duration;
++
++const SUMS: &str = "SHA256SUMS.txt";
++/// Chặn file tải về lớn bất thường.
++const MAX_SIZE: u64 = 1 << 30;
++
++/// Thư mục tạm, tự xoá kể cả khi cài lỗi giữa chừng.
++struct Temp(PathBuf);
++
++impl Drop for Temp {
++    fn drop(&mut self) {
++        let _ = fs::remove_dir_all(&self.0);
++    }
++}
++
++/// Cài bản mới nhất của `repo` vào thư mục của người dùng `home`. Trả về phiên bản đã cài.
++pub fn install(home: &Path, id: &str, name: &str, repo: &str, pre: &Prebuilt, progress: impl Fn(String)) -> Result<String> {
++    ensure!(cfg!(target_arch = "x86_64"), "{name} chưa có bản cho loại CPU của máy này");
++    let dest = home.join(".local/opt").join(id);
++    ensure!(!dest.join("PINNED").exists(), "{name} đang khoá phiên bản (file {}/PINNED)", dest.display());
++
++    // Cùng ổ đĩa với đích để thay file chạy bằng một lần đổi tên.
++    let tmp = Temp(home.join(".local/opt").join(format!(".{id}.tai-{}", std::process::id())));
++    let _ = fs::remove_dir_all(&tmp.0);
++    fs::create_dir_all(&tmp.0).with_context(|| format!("không ghi được {}", tmp.0.display()))?;
++
++    let agent = ureq::AgentBuilder::new()
++        .https_only(true)
++        .timeout_connect(Duration::from_secs(15))
++        .timeout_read(Duration::from_secs(30))
++        .user_agent("penta-store")
++        .build();
++    progress("tìm bản mới nhất".into());
++    let tag = latest_tag(&agent, repo)?;
++    let base = format!("{repo}/releases/download/{tag}");
++    let sums = agent.get(&format!("{base}/{SUMS}")).call().context("bản phát hành không có mã kiểm tra")?.into_string()?;
++    let archive = tmp.0.join("app.tar.gz");
++    download(&agent, &format!("{base}/{}", pre.asset), &archive, &progress)?;
++
++    progress("kiểm tra và cài".into());
++    unpack(&archive, &sums, pre, &tmp.0.join("moi"), &dest)?;
++    fs::write(dest.join("VERSION"), format!("{tag}\n"))?;
++    write_desktop(home, id, name, &dest, pre)?;
++    Ok(tag)
++}
++
++/// `releases/latest` chuyển hướng tới `releases/tag/<tag>`; cách này không tốn lượt gọi API.
++fn latest_tag(agent: &ureq::Agent, repo: &str) -> Result<String> {
++    let res = agent.get(&format!("{repo}/releases/latest")).call().context("không kết nối được GitHub")?;
++    tag_from_url(res.get_url()).context("app chưa có bản phát hành nào")
++}
++
++fn tag_from_url(url: &str) -> Option<String> {
++    let (_, tag) = url.split_once("/releases/tag/")?;
++    let safe = |c: char| c.is_ascii_alphanumeric() || ".-_".contains(c);
++    (!tag.is_empty() && tag.chars().all(safe)).then(|| tag.to_string())
++}
++
++fn download(agent: &ureq::Agent, url: &str, to: &Path, progress: &impl Fn(String)) -> Result<()> {
++    let res = agent.get(url).call().context("không tải được bản cài")?;
++    let total: u64 = res.header("Content-Length").and_then(|v| v.parse().ok()).unwrap_or(0);
++    let mut from = res.into_reader().take(MAX_SIZE + 1);
++    let mut file = fs::File::create(to)?;
++    let (mut buf, mut done, mut shown) = (vec![0; 1 << 16], 0u64, u64::MAX);
++    loop {
++        let n = from.read(&mut buf).context("mất kết nối khi đang tải")?;
++        if n == 0 {
++            break;
++        }
++        file.write_all(&buf[..n]).context("không ghi được file tải về")?;
++        done += n as u64;
++        ensure!(done <= MAX_SIZE, "file tải về lớn bất thường, đã dừng");
++        let pct = (done * 100).checked_div(total).unwrap_or(0).min(100);
++        if pct != shown {
++            shown = pct;
++            progress(format!("{pct}% · đang tải"));
++        }
++    }
++    Ok(())
++}
++
++/// Mã SHA-256 của `asset` trong file `SHA256SUMS.txt`.
++fn expected_sum(sums: &str, asset: &str) -> Option<String> {
++    sums.lines().find_map(|l| {
++        let (sum, file) = l.trim().split_once(char::is_whitespace)?;
++        let valid = sum.len() == 64 && sum.bytes().all(|b| b.is_ascii_hexdigit());
++        (valid && file.trim().trim_start_matches('*') == asset).then(|| sum.to_lowercase())
++    })
++}
++
++/// Đối chiếu mã, giải nén ra `new` rồi đưa vào `dest`. File khác đang có trong `dest` (ghi chú…) giữ nguyên.
++fn unpack(archive: &Path, sums: &str, pre: &Prebuilt, new: &Path, dest: &Path) -> Result<()> {
++    let want = expected_sum(sums, &pre.asset).with_context(|| format!("không có mã kiểm tra cho {}", pre.asset))?;
++    let mut hash = Sha256::new();
++    std::io::copy(&mut fs::File::open(archive)?, &mut hash)?;
++    ensure!(format!("{:x}", hash.finalize()) == want, "file tải về sai mã SHA-256, đã huỷ. Máy chưa bị thay đổi gì");
++
++    fs::create_dir_all(new)?;
++    run(Command::new("tar").args(["--no-same-owner", "-xzf"]).arg(archive).arg("-C").arg(new)).context("không giải nén được")?;
++    let bin = new.join(&pre.bin);
++    ensure!(bin.symlink_metadata().is_ok_and(|m| m.is_file()), "gói tải về không có file chạy {}", pre.bin);
++
++    // Chép phần còn lại trước, thay file chạy sau cùng: đổi tên được cả khi app đang mở.
++    let ready = new.with_extension("bin");
++    fs::rename(&bin, &ready)?;
++    fs::create_dir_all(dest)?;
++    run(Command::new("cp").arg("-a").arg(new.join(".")).arg(dest)).context("không chép được vào thư mục cài")?;
++    fs::rename(&ready, dest.join(&pre.bin)).context("không thay được file chạy")
++}
++
++fn run(cmd: &mut Command) -> Result<()> {
++    let out = cmd.output()?;
++    if !out.status.success() {
++        bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
++    }
++    Ok(())
++}
++
++/// Lối mở trong menu. Máy có `<id>-launch` (PentaOS) thì mở qua đó để app tự cập nhật.
++fn write_desktop(home: &Path, id: &str, name: &str, dest: &Path, pre: &Prebuilt) -> Result<()> {
++    let launcher = home.join(".local/bin").join(format!("{id}-launch"));
++    let exec = if launcher.exists() { launcher } else { dest.join(&pre.bin) };
++    let dir = home.join(".local/share/applications");
++    fs::create_dir_all(&dir)?;
++    let text = format!(
++        "[Desktop Entry]\nType=Application\nName={name}\nExec=\"{}\"\nPath={}\nIcon={}\nCategories=Utility;\nStartupWMClass={id}\n",
++        exec.display(),
++        dest.display(),
++        dest.join(&pre.icon).display(),
++    );
++    fs::write(dir.join(format!("{id}.desktop")), text).context("không tạo được lối mở trong menu")
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn pre() -> Prebuilt {
++        Prebuilt { asset: "app.tar.gz".into(), bin: "app".into(), icon: "app.png".into() }
++    }
++
++    fn sandbox(name: &str) -> Temp {
++        let dir = std::env::temp_dir().join(format!("penta-install-{name}-{}", std::process::id()));
++        let _ = fs::remove_dir_all(&dir);
++        fs::create_dir_all(dir.join("src")).unwrap();
++        Temp(dir)
++    }
++
++    /// Gói thử có file chạy và một tài liệu; trả về đường dẫn gói và file mã kiểm tra của nó.
++    fn package(dir: &Path, bin: &str) -> (PathBuf, String) {
++        fs::write(dir.join("src").join(bin), "bản mới").unwrap();
++        fs::write(dir.join("src/README.md"), "tài liệu mới").unwrap();
++        let tgz = dir.join("app.tar.gz");
++        run(Command::new("tar").arg("-czf").arg(&tgz).arg("-C").arg(dir.join("src")).arg(".")).unwrap();
++        let sum = format!("{:x}", Sha256::digest(fs::read(&tgz).unwrap()));
++        (tgz, format!("{sum}  app.tar.gz\n"))
++    }
++
++    #[test]
++    fn cai_de_giu_nguyen_ghi_chu() {
++        let t = sandbox("giu");
++        let (tgz, sums) = package(&t.0, "app");
++        let dest = t.0.join("dest");
++        fs::create_dir_all(dest.join("Notes")).unwrap();
++        fs::write(dest.join("Notes/a.md"), "ghi chú").unwrap();
++        fs::write(dest.join("app"), "bản cũ").unwrap();
++        unpack(&tgz, &sums, &pre(), &t.0.join("moi"), &dest).unwrap();
++        assert_eq!(fs::read_to_string(dest.join("app")).unwrap(), "bản mới");
++        assert_eq!(fs::read_to_string(dest.join("README.md")).unwrap(), "tài liệu mới");
++        assert_eq!(fs::read_to_string(dest.join("Notes/a.md")).unwrap(), "ghi chú");
++    }
++
++    #[test]
++    fn sai_ma_thi_khong_dung_toi_may() {
++        let t = sandbox("sai");
++        let (tgz, _) = package(&t.0, "app");
++        let dest = t.0.join("dest");
++        for sums in [format!("{}  app.tar.gz", "0".repeat(64)), String::new()] {
++            assert!(unpack(&tgz, &sums, &pre(), &t.0.join("moi"), &dest).is_err());
++            assert!(!dest.exists());
++        }
++    }
++
++    #[test]
++    fn goi_thieu_file_chay_thi_bao_loi() {
++        let t = sandbox("thieu");
++        let (tgz, sums) = package(&t.0, "khac");
++        assert!(unpack(&tgz, &sums, &pre(), &t.0.join("moi"), &t.0.join("dest")).is_err());
++        assert!(!t.0.join("dest").exists());
++    }
++
++    #[test]
++    fn ban_khoa_thi_khong_cai() {
++        let t = sandbox("khoa");
++        let dest = t.0.join(".local/opt/app");
++        fs::create_dir_all(&dest).unwrap();
++        fs::write(dest.join("PINNED"), "").unwrap();
++        let err = install(&t.0, "app", "App", "https://github.com/a/b", &pre(), |_| {}).unwrap_err();
++        assert!(err.to_string().contains("khoá"), "{err}");
++    }
++
++    #[test]
++    fn doc_ma_va_phien_ban() {
++        let sum = "AB".repeat(32);
++        assert_eq!(expected_sum(&format!("{sum} *x.tgz\n"), "x.tgz"), Some("ab".repeat(32)));
++        assert_eq!(expected_sum(&format!("{sum}  my-x.tgz\n"), "x.tgz"), None);
++        assert_eq!(expected_sum("abc  x.tgz\n", "x.tgz"), None);
++        assert_eq!(tag_from_url("https://github.com/a/b/releases/tag/v0.2.5").as_deref(), Some("v0.2.5"));
++        assert_eq!(tag_from_url("https://github.com/a/b/releases"), None);
++        assert_eq!(tag_from_url("https://github.com/a/b/releases/tag/../x"), None);
++    }
++
++    /// Tải thật từ GitHub: cargo test -- --ignored
++    #[test]
++    #[ignore]
++    fn cai_pentakuru_that() {
++        let t = sandbox("that");
++        let catalog = crate::catalog::Kind::Penta.catalog();
++        let app = catalog.get("pentakuru").unwrap();
++        let crate::catalog::Action::Desktop { id, install: Some(pre) } = &app.action else { panic!() };
++        let tag = install(&t.0, id, &app.name, &app.repo, pre, |p| println!("{p}")).unwrap();
++        let dest = t.0.join(".local/opt/pentakuru");
++        assert_eq!(fs::read_to_string(dest.join("VERSION")).unwrap().trim(), tag);
++        assert!(dest.join(&pre.bin).exists() && dest.join(&pre.icon).exists());
++        println!("{}", fs::read_to_string(t.0.join(".local/share/applications/pentakuru.desktop")).unwrap());
++        assert_eq!(fs::read_dir(t.0.join(".local/opt")).unwrap().count(), 1, "còn sót thư mục tạm");
++    }
++}

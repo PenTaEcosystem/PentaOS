@@ -1,0 +1,531 @@
+#!/usr/bin/env python3
+"""PentaFlow: app thiết kế Agent Flow dạng sơ đồ (kéo thả), AI tạo và sửa flow.
+
+  [ danh sách flow ] [ sơ đồ: kéo node, lăn chuột zoom ] [ ✨ AI: nói việc cần làm → flow ]
+
+Máy chủ nội bộ 127.0.0.1:3930 phục vụ giao diện (flow/ui.html) và đọc/ghi chung kho flow, agent
+với PentaAI và điện thoại (QtQuick.LocalStorage "PentaAI"). AI thiết kế qua cầu nối PentaAI
+(/flow/design); agent còn thiếu được tạo ở đây, AI tự chọn model vừa đủ để tiết kiệm.
+"""
+import glob
+import json
+import os
+import re
+import secrets
+import sqlite3
+import string
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unicodedata
+import urllib.parse
+import urllib.request
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+
+HERE = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+UI = os.path.join(HERE, "flow")
+VIEWER = os.path.join(HERE, "studio", "penta-webview")
+PORT = 3930
+BRIDGE = "http://127.0.0.1:3901"
+DB_DIR = os.path.expanduser("~/.local/share/QtProject/Qml Runtime/QML/OfflineStorage/Databases")
+MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+        ".svg": "image/svg+xml", ".json": "application/json", ".md": "text/plain; charset=utf-8"}
+MAX_TASKS = 8           # việc ghi sẵn của một flow, chọn trên đồng hồ
+FOCUS = {"run": "", "window": False}     # kết quả cần hiện, và cửa sổ của máy chủ này còn mở không
+BUSY = []
+MAX_INSTR = 40000       # hướng dẫn của agent: dài hơn thì tốn token hơn; trần này để lệnh gọi AI (128 KB/tham số) không bị từ chối
+
+
+# ---------- kho dữ liệu chung với PentaAI ----------
+def db():
+    for ini in glob.glob(os.path.join(DB_DIR, "*.ini")):
+        try:
+            with open(ini, encoding="utf-8") as f:
+                if "Name=PentaAI" not in f.read():
+                    continue
+        except OSError:
+            continue
+        c = sqlite3.connect(ini[:-4] + ".sqlite", timeout=10)
+        c.row_factory = sqlite3.Row
+        for t, k in (("agents", "updated"), ("flows", "updated"), ("runs", "created"), ("fprojects", "updated")):
+            c.execute(f"CREATE TABLE IF NOT EXISTS {t}(id TEXT PRIMARY KEY, data TEXT, {k} INTEGER)")
+        return c
+    return None
+
+
+def uid():
+    d, n, out = string.digits + string.ascii_lowercase, int(time.time() * 1000), ""
+    while n:
+        n, r = divmod(n, 36)
+        out = d[r] + out
+    return out + secrets.token_hex(3)[:5]
+
+
+def rows(c, t, order):
+    out = []
+    for r in c.execute(f"SELECT data FROM {t} ORDER BY {order} DESC LIMIT 300"):
+        try:
+            out.append(json.loads(r["data"]))
+        except ValueError:
+            pass
+    return out
+
+
+def data():
+    c = db()
+    if not c:
+        return {"agents": [], "flows": [], "projects": [], "error": "Chưa có kho PentaAI: mở PentaAI một lần trước."}
+    with c:
+        return {"agents": rows(c, "agents", "updated"), "flows": rows(c, "flows", "updated"),
+                "projects": rows(c, "fprojects", "updated")}
+
+
+def save(table, obj):
+    c = db()
+    if not c:
+        return ""
+    obj["id"] = str(obj.get("id") or "") or uid()
+    with c:
+        c.execute(f"INSERT OR REPLACE INTO {table}(id, data, updated) VALUES(?,?,?)",
+                  [obj["id"], json.dumps(obj, ensure_ascii=False), int(time.time() * 1000)])
+    return obj["id"]
+
+
+def delete_flow(fid):
+    c = db()
+    if c:
+        with c:
+            c.execute("DELETE FROM flows WHERE id = ?", [str(fid)])
+
+
+def delete_project(pid):
+    """Xóa dự án cùng mọi flow và agent riêng của dự án (agent dùng chung giữ lại)."""
+    c = db()
+    if not c or not pid:
+        return {"flows": 0, "agents": 0}
+    with c:
+        fl = [f["id"] for f in rows(c, "flows", "updated") if f.get("project") == pid]
+        ag = [a["id"] for a in rows(c, "agents", "updated") if a.get("project") == pid]
+        for fid in fl:
+            c.execute("DELETE FROM flows WHERE id = ?", [fid])
+        for aid in ag:
+            c.execute("DELETE FROM agents WHERE id = ?", [aid])
+        c.execute("DELETE FROM fprojects WHERE id = ?", [pid])
+    return {"flows": len(fl), "agents": len(ag)}
+
+
+def delete_sheet(pid, sid):
+    """Xóa một sheet của dự án cùng các flow trong sheet."""
+    c = db()
+    if not c or not sid:
+        return 0
+    with c:
+        fl = [f["id"] for f in rows(c, "flows", "updated") if (f.get("project") or "") == pid and f.get("sheet") == sid]
+        for fid in fl:
+            c.execute("DELETE FROM flows WHERE id = ?", [fid])
+        r = c.execute("SELECT data FROM fprojects WHERE id = ?", [pid]).fetchone()
+        if r:
+            pj = json.loads(r["data"])
+            pj["sheets"] = [x for x in pj.get("sheets") or [] if x.get("id") != sid]
+            c.execute("UPDATE fprojects SET data = ? WHERE id = ?", [json.dumps(pj, ensure_ascii=False), pid])
+    return len(fl)
+
+
+def delete_agent(aid):
+    c = db()
+    if c:
+        with c:
+            c.execute("DELETE FROM agents WHERE id = ?", [str(aid)])
+
+
+def run_rows(limit=60):
+    """Danh sách lần chạy, không kèm nội dung. pentaphone-link ghi tiến độ vào kho vài giây một lần."""
+    c = db()
+    if not c:
+        return []
+    with c:
+        rs = rows(c, "runs", "created")[:limit]
+    return [{**{k: r.get(k) for k in ("id", "name", "task", "status", "created", "from", "flow")},
+             "ask": r.get("status") == "running" and any(s.get("status") == "ask" for s in r.get("steps") or []),
+             "error": any(s.get("status") == "error" for s in r.get("steps") or [])} for r in rs]
+
+
+def run_get(rid):
+    c = db()
+    r = c.execute("SELECT data FROM runs WHERE id = ?", [str(rid)]).fetchone() if c else None
+    return json.loads(r["data"]) if r else None
+
+
+def run_delete(rid):
+    run = run_get(rid)
+    if run and run.get("status") == "running":
+        try:
+            bridge("POST", "/flow/stop", {"id": rid})
+        except (OSError, ValueError):
+            pass
+    c = db()
+    if c:
+        with c:
+            c.execute("DELETE FROM runs WHERE id = ?", [str(rid)])
+
+
+TOOLS = ("read", "web", "write", "desktop")
+COLOR_RE = re.compile(r"#[0-9a-fA-F]{6}\Z")
+
+
+def clean_agent(a):
+    return {"id": str(a.get("id") or ""), "name": str(a.get("name") or "Agent").strip()[:60],
+            "role": str(a.get("role") or "")[:200], "instructions": str(a.get("instructions") or "")[:MAX_INSTR],
+            "icon": str(a.get("icon") or "")[:16], "color": a["color"] if COLOR_RE.match(str(a.get("color") or "")) else "",
+            "src": str(a.get("src") or "")[:120], "dept": str(a.get("dept") or "")[:30],
+            "provider": str(a.get("provider") or "claude"), "model": str(a.get("model") or ""),
+            "effort": str(a.get("effort") or ""), "tools": [t for t in (a.get("tools") or []) if t in TOOLS],
+            "modelWhy": str(a.get("modelWhy") or "")[:80], "project": str(a.get("project") or "")}
+
+
+# ---------- cầu nối PentaAI ----------
+def bridge(method, path, body=None, timeout=20):
+    req = urllib.request.Request(BRIDGE + path, method=method,
+                                 data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Content-Type": "application/json", "X-PentaOS": "1"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.load(r)
+
+
+def providers():
+    try:
+        ps = bridge("GET", "/providers", timeout=5).get("providers", [])
+    except (OSError, ValueError, AttributeError):
+        return []
+    return [{"id": p.get("id"), "name": p.get("name"), "kind": p.get("kind"), "installed": bool(p.get("installed")),
+             "models": p.get("models") or [], "model_info": p.get("model_info") or []} for p in ps]
+
+
+def default_provider():
+    try:
+        ps = bridge("GET", "/providers", timeout=5)
+        ps = ps.get("providers", ps) if isinstance(ps, dict) else ps
+        for p in ps or []:
+            if p.get("installed") and p.get("kind") == "claude":
+                return p["id"]
+        for p in ps or []:
+            if p.get("installed"):
+                return p["id"]
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    return "claude"
+
+
+# ---------- Store Agent: AI vẽ flow được chọn agent trong danh mục ----------
+KHO = "kho:"            # tiền tố id của agent còn nằm trong Store (chưa lưu vào dự án)
+
+
+def catalog():
+    try:
+        with open(os.path.join(UI, "store", "catalog.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {"agents": [], "skills": [], "departments": []}
+
+
+def fold(t):
+    t = unicodedata.normalize("NFD", str(t).replace("đ", "d").replace("Đ", "D")).encode("ascii", "ignore").decode()
+    return re.findall(r"[a-z0-9]+", t.lower())
+
+
+def store_pick(cat, want, have, extra=20):
+    """Mọi agent có bản gọn tiếng Việt + vài agent gốc khớp yêu cầu nhất; không gửi cả danh mục cho đỡ tốn token."""
+    dept = {d["id"]: d["name"] for d in cat["departments"]}
+    pool = [a for a in cat["agents"] if a["name"] not in have]
+    w = fold(want)
+    pairs = set(zip(w, w[1:]))          # tiếng Việt: hai âm tiết liền nhau mới đủ nghĩa
+    score = []
+    for a in pool:
+        if a.get("vi"):
+            continue
+        t = fold(f"{a['name']} {a['role']} {a['origin']} {a['team']}")
+        s = 3 * len(pairs & set(zip(t, t[1:]))) + sum(1 for x in set(w) & set(fold(a["origin"])) if len(x) > 2)
+        if s:
+            score.append((s, a))
+    score.sort(key=lambda x: -x[0])
+    out = [a for a in pool if a.get("vi")] + [a for _, a in score[:extra]]
+    return [{"id": KHO + a["id"], "name": a["name"], "model": a.get("model", "sonnet"),
+             "role": f"{a['role']} [{dept.get(a['dept'], '')}]" + ("" if a.get("vi") else " (hướng dẫn dài, tốn token: chỉ dùng khi thật hợp)")}
+            for a in out]
+
+
+def store_agent(cat, kid, provider, project):
+    """Agent trong Store → agent thật; ghép hướng dẫn giống hệt nút Lưu của Store."""
+    a = next((x for x in cat["agents"] if x["id"] == kid), None)
+    if not a:
+        return None
+    parts = [a["text"], cat.get("common", "")]
+    parts += [f"## Kỹ năng: {s['name']}\n{s['text']}" for k in a["skills"] for s in cat["skills"] if s["id"] == k]
+    if not a.get("vi"):
+        try:
+            with open(os.path.join(UI, "store", "goc", a["id"] + ".md"), encoding="utf-8") as f:
+                parts.append("## Bản gốc đầy đủ (tiếng Anh)\n" + cat.get("full_note", "") + "\n\n" + f.read().strip())
+        except OSError:
+            return None
+    color = next((d["color"] for d in cat["departments"] if d["id"] == a["dept"]), "")
+    return clean_agent({**a, "id": "", "instructions": "\n\n".join(x for x in parts if x), "color": color, "provider": provider,
+                        "project": project, "modelWhy": "lấy từ Store Agent"})
+
+
+def design(req):
+    """AI thiết kế/sửa flow; agent lấy từ dự án, rồi từ Store, còn thiếu mới tạo. Trả bước với id agent thật."""
+    pid = str(req.get("project") or "")
+    ags = [a for a in data()["agents"] if (a.get("project") or "") in ("", pid)]
+    cat = catalog()
+    kho = store_pick(cat, req.get("request", ""), {a.get("name") for a in ags})
+    try:
+        d = bridge("POST", "/flow/design", {
+            "request": req.get("request", ""), "focus": req.get("focus", ""),
+            "current": req.get("current") or {"steps": []},
+            "agents": [{"id": a.get("id"), "name": a.get("name"), "role": a.get("role", ""), "model": a.get("model", "")}
+                       for a in ags] + kho}, timeout=620)
+    except OSError:
+        return {"error": "Không gọi được PentaAI (cầu nối chưa chạy?)"}
+    if d.get("error"):
+        return d
+    prov, keymap, made = default_provider(), {}, []
+    for a in d.get("agents") or []:
+        aid = save("agents", {"name": a["name"], "role": a.get("role", ""), "instructions": a.get("instructions", ""),
+                              "provider": prov, "model": a.get("model", "sonnet"), "effort": "",
+                              "tools": a.get("tools") or [], "modelWhy": a.get("why", ""), "project": pid})
+        keymap[a["key"]] = aid
+        made.append({"id": aid, "name": a["name"], "model": a.get("model", ""), "why": a.get("why", "")})
+    for k in dict.fromkeys(str(s.get("agent") or "") for s in d["steps"]):
+        if k.startswith(KHO):
+            a = store_agent(cat, k[len(KHO):], prov, pid)
+            keymap[k] = save("agents", a) if a else ""
+            if a:
+                made.append({"id": keymap[k], "name": a["name"], "icon": a["icon"], "model": a["model"], "why": a["modelWhy"]})
+    for s in d["steps"]:
+        s["agent"] = keymap.get(s.get("agent"), s.get("agent") or "")
+    d["made"] = made
+    d.pop("agents", None)
+    return d
+
+
+# ---------- máy chủ ----------
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def send(self, code, body, ctype="application/json"):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body, ensure_ascii=False)
+        if isinstance(body, str):
+            body = body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        p = self.path.split("?")[0]
+        if p in ("/", "/index.html"):
+            try:
+                with open(os.path.join(UI, "ui.html"), "rb") as f:
+                    return self.send(200, f.read(), MIME[".html"])
+            except OSError:
+                return self.send(404, "thiếu flow/ui.html", "text/plain; charset=utf-8")
+        if p.startswith("/store/"):      # Store Agent: danh mục, giao diện, bản gốc
+            f = os.path.realpath(os.path.join(UI, p.lstrip("/")))
+            if f.startswith(os.path.realpath(UI) + os.sep) and os.path.isfile(f):
+                with open(f, "rb") as h:
+                    return self.send(200, h.read(), MIME.get(os.path.splitext(f)[1], "text/plain; charset=utf-8"))
+        if p == "/api/data":
+            return self.send(200, data())
+        if p == "/api/version":          # dấu thay đổi của kho: PentaAI/điện thoại sửa → PentaFlow tự cập nhật
+            c = db()
+            v = r = ""
+            if c:
+                with c:
+                    v = "|".join(str(tuple(c.execute(f"SELECT COUNT(*), MAX({k}) FROM {t}").fetchone()))
+                                 for t, k in (("agents", "updated"), ("flows", "updated"), ("fprojects", "updated")))
+                    r = str(tuple(c.execute("SELECT COUNT(*), MAX(created), SUM(LENGTH(data)) FROM runs").fetchone()))
+            show, FOCUS["run"] = FOCUS["run"], ""        # kết quả cần mở: giao đúng một lần
+            return self.send(200, {"v": v, "r": r, "show": show, "ui": mtime(os.path.join(UI, "ui.html"))})
+        if p == "/api/runs":
+            return self.send(200, {"runs": run_rows()})
+        if p == "/api/run":
+            run = run_get(urllib.parse.parse_qs(self.path.partition("?")[2]).get("id", [""])[0])
+            return self.send(200, run) if run else self.send(404, {"error": "Kết quả này đã bị xóa"})
+        if p == "/api/providers":
+            return self.send(200, {"providers": providers()})
+        self.send(404, {"error": "not found"})
+
+    def do_POST(self):
+        BUSY.append(1)                  # đang ghi hoặc đang nhờ AI: chưa nạp bản mới
+        try:
+            self.post()
+        finally:
+            BUSY.pop()
+
+    def post(self):
+        if self.headers.get("X-Penta") != "1":          # chặn trang web lạ gửi lệnh vào máy
+            return self.send(403, {"error": "forbidden"})
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(n) or b"{}")
+        except ValueError:
+            return self.send(400, {"error": "dữ liệu sai"})
+        if self.path == "/api/save":
+            f = body.get("flow") or {}
+            if not isinstance(f.get("steps"), list):
+                return self.send(400, {"error": "flow thiếu bước"})
+            w = f.get("watch") or {}
+            if not isinstance(f.get("tasks"), list):     # trang bản cũ không gửi tasks: giữ việc đã ghi
+                old = next((x for x in data()["flows"] if x.get("id") == f.get("id")), {})
+                f["tasks"] = old.get("tasks") or [w.get("task") or ""]
+            f = {"id": f.get("id") or "", "name": str(f.get("name") or "Flow")[:80], "steps": f["steps"][:40],
+                 "project": str(f.get("project") or ""), "sheet": str(f.get("sheet") or ""),
+                 "tasks": [str(t).strip()[:2000] for t in (f.get("tasks") or []) if str(t).strip()][:MAX_TASKS]}
+            # watch.on: tên flow hiện trên đồng hồ. watch.task: việc đầu tiên, cho điện thoại và PentaKuru đọc
+            f["watch"] = {"on": bool(w.get("on")), "task": f["tasks"][0] if f["tasks"] else ""}
+            return self.send(200, {"id": save("flows", f)})
+        if self.path == "/api/focus":            # lần mở PentaFlow thứ hai: nhờ cửa sổ đang có hiện kết quả
+            FOCUS["run"] = str(body.get("run") or "")
+            return self.send(200, {"window": FOCUS["window"]})
+        if self.path == "/api/run/delete":
+            run_delete(str(body.get("id") or ""))
+            return self.send(200, {"ok": True})
+        if self.path in ("/api/run/answer", "/api/run/stop"):
+            req = {"id": str(body.get("id") or "")}
+            if self.path.endswith("answer"):
+                req.update(node=str(body.get("node") or ""), ok=bool(body.get("ok")), choice=body.get("choice"),
+                           note=str(body.get("note") or "")[:2000])
+            try:
+                return self.send(200, bridge("POST", "/flow/" + self.path.rsplit("/", 1)[1], req))
+            except (OSError, ValueError):
+                return self.send(200, {"error": "Không gọi được PentaAI"})
+        if self.path == "/api/delete":
+            delete_flow(body.get("id", ""))
+            return self.send(200, {"ok": True})
+        if self.path == "/api/design":
+            return self.send(200, design(body))
+        if self.path == "/api/project/save":
+            name = str(body.get("name") or "").strip()[:60]
+            if not name:
+                return self.send(400, {"error": "Dự án cần có tên"})
+            sheets = [{"id": str(x.get("id") or "")[:20], "name": str(x.get("name") or "Sheet")[:40]}
+                      for x in (body.get("sheets") or []) if isinstance(x, dict) and x.get("id")][:30]
+            return self.send(200, {"id": save("fprojects", {"id": body.get("id") or "", "name": name, "sheets": sheets})})
+        if self.path == "/api/project/delete":
+            return self.send(200, delete_project(str(body.get("id") or "")))
+        if self.path == "/api/sheet/delete":
+            return self.send(200, {"flows": delete_sheet(str(body.get("project") or ""), str(body.get("sheet") or ""))})
+        if self.path == "/api/agent/save":
+            return self.send(200, {"id": save("agents", clean_agent(body.get("agent") or {}))})
+        if self.path == "/api/agent/delete":
+            delete_agent(body.get("id", ""))
+            return self.send(200, {"ok": True})
+        if self.path == "/api/agent/refine":
+            try:
+                return self.send(200, bridge("POST", "/agent/refine", body, timeout=620))
+            except OSError:
+                return self.send(200, {"text": "Lỗi: không gọi được PentaAI (cầu nối chưa chạy?)"})
+        self.send(404, {"error": "not found"})
+
+
+def raise_window():
+    """Đưa cửa sổ PentaFlow đang mở (kể cả đã thu nhỏ) lên trước."""
+    js = ('for (const w of workspace.windowList()) if (w.resourceClass == "penta-flow") '
+          '{ w.minimized = false; workspace.activeWindow = w; }')
+    with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:
+        f.write(js)
+    name, kwin = f"penta-flow-raise-{os.getpid()}", ["qdbus6", "org.kde.KWin", "/Scripting"]
+    try:
+        for a in (["loadScript", f.name, name], ["start"], ["unloadScript", name]):
+            if a[0] == "unloadScript":
+                time.sleep(0.5)
+            subprocess.run(kwin + ["org.kde.kwin.Scripting." + a[0]] + a[1:], capture_output=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    os.unlink(f.name)
+
+
+def mtime(path):
+    try:
+        return os.stat(path).st_mtime_ns
+    except OSError:
+        return 0
+
+
+def renew(viewer):
+    """PentaFlow được cập nhật khi cửa sổ đang mở: máy chủ tự nạp bản mới, cửa sổ và phần chưa lưu giữ nguyên."""
+    me = os.path.realpath(__file__)
+    seen = mtime(me)
+    while True:
+        time.sleep(2)
+        now = mtime(me)
+        if now in (0, seen):
+            continue
+        time.sleep(1)
+        try:
+            with open(me, encoding="utf-8") as f:
+                compile(f.read(), me, "exec")
+        except (OSError, SyntaxError, ValueError):
+            continue                    # đang ghi dở: lần sau thử lại
+        if mtime(me) == now and not BUSY:
+            os.execv(sys.executable, [sys.executable, me, "--viewer", str(viewer)])
+
+
+def ask_running(run):
+    """PentaFlow đang mở: nhờ nó hiện kết quả. False = máy chủ có nhưng không có cửa sổ (hoặc bản cũ)."""
+    req = urllib.request.Request(f"http://127.0.0.1:{PORT}/api/focus", json.dumps({"run": run}).encode(), {"X-Penta": "1"})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return bool(json.load(r).get("window"))
+    except (OSError, ValueError):
+        return False
+
+
+def main():
+    """penta-flow [--run <mã lần chạy>] [--serve]   (--viewer <pid>: nạp lại bản mới, dùng tiếp cửa sổ đang mở)"""
+    if "--viewer" in sys.argv[:-1]:
+        pid = int(sys.argv[sys.argv.index("--viewer") + 1])
+        threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever, daemon=True).start()
+        FOCUS["window"] = True
+        threading.Thread(target=renew, args=(pid,), daemon=True).start()
+        try:
+            os.waitpid(pid, 0)
+        except ChildProcessError:       # cửa sổ không do tiến trình này mở
+            while os.path.exists(f"/proc/{pid}"):
+                time.sleep(1)
+        return
+    run = sys.argv[sys.argv.index("--run") + 1] if "--run" in sys.argv[:-1] else ""
+    try:
+        srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
+    except OSError:
+        srv = None                      # đã có PentaFlow đang chạy: dùng cửa sổ của nó
+    if srv:
+        FOCUS["run"] = run
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    if "--serve" in sys.argv:
+        if srv:
+            threading.Event().wait()
+        return
+    if not srv and ask_running(run):
+        return raise_window()
+    t0 = time.time()
+    qml = os.path.join(UI, "PentaFlow.qml")
+    FOCUS["window"] = True
+    win = subprocess.Popen([VIEWER, qml, "penta-flow"] if os.access(VIEWER, os.X_OK) else ["qml6", qml])
+    if srv:
+        threading.Thread(target=renew, args=(win.pid,), daemon=True).start()
+    win.wait()
+    FOCUS["window"] = False
+    if win.returncode != 0 and time.time() - t0 < 5 and srv:   # không mở được cửa sổ: dùng trình duyệt
+        subprocess.run(["xdg-open", f"http://127.0.0.1:{PORT}/"])
+        threading.Event().wait()
+
+
+if __name__ == "__main__":
+    main()

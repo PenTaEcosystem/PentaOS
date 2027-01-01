@@ -1,0 +1,143 @@
+--- a/src/ui_theme.rs
++++ b/src/ui_theme.rs
+@@ -12,25 +12,28 @@
+ pub const TEXT: Color32 = Color32::from_rgb(242, 242, 243);
+ pub const MUTED: Color32 = Color32::from_rgb(168, 168, 174);
+ 
++/// Phông hệ thống có chữ Nhật, Trung, Hàn; dùng khi phông đóng gói không có chữ đó.
+ #[cfg(windows)]
++const CJK_FONTS: &[&str] = &[
++    r"C:\Windows\Fonts\YuGothR.ttc",
++    r"C:\Windows\Fonts\YuGothM.ttc",
++    r"C:\Windows\Fonts\meiryo.ttc",
++    r"C:\Windows\Fonts\msgothic.ttc",
++    r"C:\Windows\Fonts\msyh.ttc",
++    r"C:\Windows\Fonts\malgun.ttf",
++];
++/// Một tệp Noto Sans CJK có đủ cả ba thứ tiếng (Arch, Debian/Ubuntu, Fedora).
++#[cfg(not(windows))]
++const CJK_FONTS: &[&str] = &[
++    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
++    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
++    "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc",
++];
++
+ fn system_cjk_fallback_font() -> Option<&'static [u8]> {
+     static FONT: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
+-    FONT.get_or_init(|| {
+-        for path in [
+-            r"C:\Windows\Fonts\YuGothR.ttc",
+-            r"C:\Windows\Fonts\YuGothM.ttc",
+-            r"C:\Windows\Fonts\meiryo.ttc",
+-            r"C:\Windows\Fonts\msgothic.ttc",
+-            r"C:\Windows\Fonts\msyh.ttc",
+-            r"C:\Windows\Fonts\malgun.ttf",
+-        ] {
+-            if let Ok(bytes) = std::fs::read(path) {
+-                return Some(bytes);
+-            }
+-        }
+-        None
+-    })
+-    .as_deref()
++    FONT.get_or_init(|| CJK_FONTS.iter().find_map(|path| std::fs::read(path).ok()))
++        .as_deref()
+ }
+ 
+ pub fn install(ctx: &egui::Context) {
+@@ -40,15 +43,12 @@
+         "noto-vietnamese".into(),
+         FontData::from_static(include_bytes!("../assets/fonts/NotoSans-Regular.ttf")).into(),
+     );
+-    #[cfg(windows)]
+-    let has_cjk = if let Some(bytes) = system_cjk_fallback_font() {
++    let cjk = system_cjk_fallback_font();
++    if let Some(bytes) = cjk {
+         fonts
+             .font_data
+-            .insert("win-cjk".into(), FontData::from_static(bytes).into());
+-        true
+-    } else {
+-        false
+-    };
++            .insert("system-cjk".into(), FontData::from_static(bytes).into());
++    }
+     for family in [FontFamily::Proportional, FontFamily::Monospace] {
+         let list = fonts.families.entry(family).or_default();
+         list.insert(0, "noto-vietnamese".into());
+@@ -56,9 +56,8 @@
+         if !list.iter().any(|name| name == "Hack") {
+             list.push("Hack".into());
+         }
+-        #[cfg(windows)]
+-        if has_cjk {
+-            list.push("win-cjk".into());
++        if cjk.is_some() {
++            list.push("system-cjk".into());
+         }
+     }
+     ctx.set_fonts(fonts);
+@@ -1136,6 +1135,25 @@
+         );
+         output.textures_delta.clear();
+     }
++    /// Từng hiện ô vuông trên Linux vì phông Nhật/Trung/Hàn chỉ được nạp trên Windows.
++    #[cfg(not(windows))]
++    #[test]
++    fn japanese_chinese_and_korean_have_glyphs() {
++        if system_cjk_fallback_font().is_none() {
++            return; // máy build không cài Noto Sans CJK
++        }
++        let ctx = egui::Context::default();
++        install(&ctx);
++        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
++            for font in [FontId::proportional(14.0), FontId::monospace(14.0)] {
++                for text in ["はい カタカナ 日本語", "是 简体 繁體中文", "네 한국어"]
++                {
++                    assert!(ui.fonts_mut(|f| f.has_glyphs(&font, text)), "{text}");
++                }
++            }
++        });
++        output.textures_delta.clear();
++    }
+     #[test]
+     fn thinking_light_fades_after_completion_at_different_frame_rates() {
+         for fps in [30, 60, 120] {
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -634,9 +634,10 @@
+                     }
+                 }
+                 "ai" | "ai-chat" | "ai-long" | "ai-error" | "ai-menu" | "ai-menu-compact"
+-                | "ai-bubble" | "ai-companion" => {
++                | "ai-bubble" | "ai-companion" | "ai-cjk" => {
+                     app.ai_open = kind != "ai-bubble";
+-                    app.ai_history_expanded = matches!(kind, "ai-chat" | "ai-long" | "ai-menu");
++                    app.ai_history_expanded =
++                        matches!(kind, "ai-chat" | "ai-long" | "ai-menu" | "ai-cjk");
+                     if matches!(kind, "ai-bubble" | "ai-companion") {
+                         app.ai_history = vec![
+                             ai::Message {
+@@ -650,6 +651,13 @@
+                                 images: Vec::new(),
+                             },
+                         ];
++                    } else if kind == "ai-cjk" {
++                        app.ai_history = vec![ai::Message {
++                            role: ai::Role::Assistant,
++                            text: "# Nhật · Trung · Hàn\n- “Vâng” tiếng Nhật: **はい** (hai), 日本語 カタカナ\n- “Vâng” tiếng Trung: **是** (shì), 简体 / 繁體中文\n- “Vâng” tiếng Hàn: **네** (ne), 한국어"
++                                .into(),
++                            images: Vec::new(),
++                        }];
+                     } else if matches!(kind, "ai-chat" | "ai-long" | "ai-menu") {
+                         app.ai_history = vec![
+                             ai::Message {
+@@ -3035,7 +3043,7 @@
+             Some("mini-music-picker") => [368.0, 268.0],
+             Some("mini-music-disc") => [64.0, 64.0],
+             Some("search-results") => [540.0, 216.0],
+-            Some("ai-chat" | "ai-menu") => [540.0, 480.0],
++            Some("ai-chat" | "ai-menu" | "ai-cjk") => [540.0, 480.0],
+             Some("ai-error") => [540.0, 160.0],
+             Some("ai-menu-compact") => [540.0, 220.0],
+             Some("ai-long") => [320.0, 360.0],

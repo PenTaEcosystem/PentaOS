@@ -1,0 +1,21 @@
+{
+    "KPlugin": {
+        "Id": "org.pentaos.pentaai",
+        "Name": "PentaAI",
+        "Description": "Logo ngũ giác động, bấm để mở menu (PentaAI, khóa, ngủ, tắt máy)",
+        "Icon": "pentaai",
+        "Category": "Application Launchers",
+        "Authors": [
+            {
+                "Name": "PentaOS"
+            }
+        ],
+        "License": "GPL-3.0",
+        "Version": "1.0"
+    },
+    "KPackageStructure": "Plasma/Applet",
+    "X-Plasma-API-Minimum-Version": "6.0",
+    "X-Plasma-Provides": [
+        "org.kde.plasma.launchermenu"
+    ]
+}

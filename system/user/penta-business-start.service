@@ -1,0 +1,8 @@
+[Unit]
+Description=Penta Business: bật stack sau khi desktop đã lên
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=%h/.local/bin/penta-suite start business

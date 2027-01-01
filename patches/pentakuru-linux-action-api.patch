@@ -1,0 +1,310 @@
+diff --git a/src/hotkeys.rs b/src/hotkeys.rs
+index 2936f39..0df0816 100644
+--- a/src/hotkeys.rs
++++ b/src/hotkeys.rs
+@@ -25,6 +25,19 @@ impl Action {
+         Action::Translate,
+     ];
+ 
++    /// Name used by `POST /api/action` (Linux/macOS desktop shortcuts).
++    pub fn from_slug(slug: &str) -> Option<Self> {
++        Some(match slug {
++            "fix_text" | "spell" => Action::FixText,
++            "settings" => Action::Settings,
++            "search" => Action::Search,
++            "notes" => Action::Notes,
++            "ai" => Action::Ai,
++            "translate" => Action::Translate,
++            _ => return None,
++        })
++    }
++
+     pub fn label(self) -> &'static str {
+         match self {
+             Action::FixText => "Sửa chính tả đoạn đã tô đen",
+@@ -292,22 +305,40 @@ pub fn vk(key: Key) -> Option<u16> {
+     })
+ }
+ 
+-#[cfg_attr(
+-    not(target_os = "windows"),
+-    expect(
+-        dead_code,
+-        reason = "Only the Win32 global hotkey backend produces these shared UI events"
+-    )
+-)]
+ pub enum HotkeyEvent {
+     Pressed(Action, isize),
+     /// Registration result per action (`Err` holds a readable reason).
++    #[cfg_attr(
++        not(target_os = "windows"),
++        expect(
++            dead_code,
++            reason = "Only the Win32 global hotkey backend reports registration"
++        )
++    )]
+     Status(Vec<(Action, Result<(), String>)>),
+ }
+ 
++/// Fires shortcut actions from outside the UI thread. On Linux/macOS there is
++/// no global hotkey backend, so the desktop's own shortcut system (e.g. KDE
++/// global shortcuts on Wayland) calls `POST /api/action`, which lands here.
++#[derive(Clone)]
++pub struct RemoteTrigger {
++    events: Sender<HotkeyEvent>,
++    ctx: egui::Context,
++}
++
++impl RemoteTrigger {
++    pub fn fire(&self, action: Action) -> bool {
++        let sent = self.events.send(HotkeyEvent::Pressed(action, 0)).is_ok();
++        self.ctx.request_repaint();
++        sent
++    }
++}
++
+ pub struct HotkeyService {
+     commands: Sender<Vec<(Action, Binding)>>,
+     events: Receiver<HotkeyEvent>,
++    remote: RemoteTrigger,
+     #[cfg(target_os = "windows")]
+     thread_id: std::sync::Arc<std::sync::atomic::AtomicU32>,
+ }
+@@ -319,6 +350,10 @@ impl HotkeyService {
+     pub fn start(ctx: egui::Context) -> Self {
+         let (commands, command_rx) = channel();
+         let (event_tx, events) = channel();
++        let remote = RemoteTrigger {
++            events: event_tx.clone(),
++            ctx: ctx.clone(),
++        };
+         #[cfg(target_os = "windows")]
+         {
+             let (ready_tx, ready_rx) = channel();
+@@ -329,13 +364,18 @@ impl HotkeyService {
+             Self {
+                 commands,
+                 events,
++                remote,
+                 thread_id,
+             }
+         }
+         #[cfg(not(target_os = "windows"))]
+         {
+             let _ = (ctx, command_rx, event_tx);
+-            Self { commands, events }
++            Self {
++                commands,
++                events,
++                remote,
++            }
+         }
+     }
+ 
+@@ -347,6 +387,10 @@ impl HotkeyService {
+         windows::wake(&self.thread_id);
+     }
+ 
++    pub fn remote(&self) -> RemoteTrigger {
++        self.remote.clone()
++    }
++
+     pub fn poll(&self) -> Vec<HotkeyEvent> {
+         self.events.try_iter().collect()
+     }
+diff --git a/src/main.rs b/src/main.rs
+index 3afa6d2..65b4f54 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -339,7 +339,11 @@ impl PentaKuru {
+             prefs.watch_control_key = watch_control::pairing_key().unwrap_or_default();
+         }
+         let server_handle = if !smoke_test {
+-            Some(server::start_server(prefs.ai.clone(), system::data_dir()))
++            Some(server::start_server(
++                prefs.ai.clone(),
++                system::data_dir(),
++                Some(hotkeys.remote()),
++            ))
+         } else {
+             None
+         };
+@@ -4240,6 +4244,7 @@ mod tests {
+             port: 0,
+             notifications: vec![],
+             control,
++            actions: None,
+         }));
+         app.server_handle = Some(server::ServerHandle {
+             state: state.clone(),
+diff --git a/src/server.rs b/src/server.rs
+index 5b567a5..d64daec 100644
+--- a/src/server.rs
++++ b/src/server.rs
+@@ -35,6 +35,8 @@ pub struct ServerState {
+     pub port: u16,
+     pub notifications: Vec<ServerNotification>,
+     pub control: crate::watch_control::Control,
++    /// Opens PentaKuru panels like the keyboard shortcuts (`POST /api/action`).
++    pub actions: Option<crate::hotkeys::RemoteTrigger>,
+ }
+ 
+ pub struct ServerHandle {
+@@ -68,7 +70,11 @@ pub fn detect_tailscale_ip() -> String {
+ }
+ 
+ /// Khởi động Mini Server trên background thread
+-pub fn start_server(ai_settings: AiSettings, notes_dir: PathBuf) -> ServerHandle {
++pub fn start_server(
++    ai_settings: AiSettings,
++    notes_dir: PathBuf,
++    actions: Option<crate::hotkeys::RemoteTrigger>,
++) -> ServerHandle {
+     let port = DEFAULT_PORT;
+     let tailscale_ip = detect_tailscale_ip();
+ 
+@@ -84,6 +90,7 @@ pub fn start_server(ai_settings: AiSettings, notes_dir: PathBuf) -> ServerHandle
+             timestamp: crate::system::format_date(std::time::SystemTime::now()),
+         }],
+         control: crate::watch_control::Control::default(),
++        actions,
+     }));
+ 
+     let state_clone = Arc::clone(&state);
+@@ -134,6 +141,10 @@ pub fn start_server(ai_settings: AiSettings, notes_dir: PathBuf) -> ServerHandle
+ }
+ 
+ fn handle_client(mut stream: TcpStream, state: Arc<RwLock<ServerState>>) {
++    let from_loopback = stream
++        .peer_addr()
++        .map(|addr| addr.ip().is_loopback())
++        .unwrap_or(false);
+     let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+     let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
+ 
+@@ -153,12 +164,14 @@ fn handle_client(mut stream: TcpStream, state: Arc<RwLock<ServerState>>) {
+ 
+     // Đọc headers
+     let mut content_length: usize = 0;
++    let mut has_origin = false;
+     loop {
+         let mut line = String::new();
+         if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+             break;
+         }
+         let lower = line.to_lowercase();
++        has_origin |= lower.starts_with("origin:");
+         if lower.starts_with("content-length:")
+             && let Some(val) = lower.split(':').nth(1)
+         {
+@@ -198,7 +211,12 @@ fn handle_client(mut stream: TcpStream, state: Arc<RwLock<ServerState>>) {
+     }
+ 
+     // Định tuyến API
+-    let (status_code, body_res) = route_request(method, path, &body_str, &state);
++    let (status_code, body_res) = if path.split('?').next() == Some("/api/action") {
++        // Only local, non-browser callers (desktop shortcuts) may drive the UI.
++        action_request(method, &body_str, from_loopback && !has_origin, &state)
++    } else {
++        route_request(method, path, &body_str, &state)
++    };
+     send_response(
+         &mut stream,
+         status_code,
+@@ -208,6 +226,52 @@ fn handle_client(mut stream: TcpStream, state: Arc<RwLock<ServerState>>) {
+     );
+ }
+ 
++/// `POST /api/action {"action": "ai" | "search" | "notes" | "fix_text" | "translate" | "settings"}`
++fn action_request(
++    method: &str,
++    body: &str,
++    trusted: bool,
++    state: &Arc<RwLock<ServerState>>,
++) -> (u16, String) {
++    if !trusted {
++        return (
++            403,
++            json!({"status":"error","error":"Chỉ nhận lệnh từ chính máy này"}).to_string(),
++        );
++    }
++    if method != "POST" {
++        return (
++            405,
++            json!({"status":"error","error":"Dùng POST"}).to_string(),
++        );
++    }
++    let value: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
++    let Some(action) = crate::hotkeys::Action::from_slug(value["action"].as_str().unwrap_or(""))
++    else {
++        return (
++            400,
++            json!({"status":"error","error":"action phải là ai, search, notes, fix_text, translate hoặc settings"}).to_string(),
++        );
++    };
++    let fired = state
++        .read()
++        .unwrap()
++        .actions
++        .as_ref()
++        .is_some_and(|trigger| trigger.fire(action));
++    if fired {
++        (
++            200,
++            json!({"status":"ok","action":value["action"]}).to_string(),
++        )
++    } else {
++        (
++            503,
++            json!({"status":"error","error":"Giao diện PentaKuru chưa sẵn sàng"}).to_string(),
++        )
++    }
++}
++
+ fn route_request(
+     method: &str,
+     path: &str,
+@@ -646,6 +710,7 @@ mod tests {
+                 port: 0,
+                 notifications: vec![],
+                 control: crate::watch_control::Control::default(),
++                actions: None,
+             }));
+             Self { state, root }
+         }
+@@ -660,6 +725,35 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn action_api_is_local_only_and_validates_the_action() {
++        let fixture = Fixture::new();
++        let call = |trusted: bool, method: &str, body: &str| {
++            let (status, text) = action_request(method, body, trusted, &fixture.state);
++            (
++                status,
++                serde_json::from_str::<serde_json::Value>(&text).unwrap(),
++            )
++        };
++        // Remote peers and browsers (Origin header) are refused.
++        assert_eq!(call(false, "POST", r#"{"action":"ai"}"#).0, 403);
++        assert_eq!(call(true, "GET", "").0, 405);
++        assert_eq!(call(true, "POST", r#"{"action":"rm -rf"}"#).0, 400);
++        // Valid action but no UI attached (headless/smoke test).
++        assert_eq!(call(true, "POST", r#"{"action":"ai"}"#).0, 503);
++        for slug in [
++            "ai",
++            "search",
++            "notes",
++            "fix_text",
++            "spell",
++            "translate",
++            "settings",
++        ] {
++            assert!(crate::hotkeys::Action::from_slug(slug).is_some(), "{slug}");
++        }
++    }
++
+     #[test]
+     fn windows_commands_require_pairing_and_report_progress_and_cancellation() {
+         let fixture = Fixture::new();

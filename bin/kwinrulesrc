@@ -1,0 +1,42 @@
+[General]
+count=3
+rules=pentaai-chat,pentakuru-top,pentakuru-model
+
+[pentaai-chat]
+Description=PentaAI chat (nằm dưới PentaKuru)
+placement=5
+placementrule=2
+title=PentaAI
+titlematch=1
+wmclass=qml
+wmclassmatch=2
+skiptaskbar=true
+skiptaskbarrule=2
+skippager=true
+skippagerrule=2
+skipswitcher=true
+skipswitcherrule=2
+
+[pentakuru-top]
+Description=PentaKuru luôn ở trên mọi app
+wmclass=^(Penteye|pentakuru)$
+wmclassmatch=3
+above=true
+aboverule=2
+layer=popup
+layerrule=2
+skiptaskbar=true
+skiptaskbarrule=2
+skipswitcher=true
+skipswitcherrule=2
+
+[pentakuru-model]
+Description=Khối 3D PentaKuru: nhớ vị trí và kích thước
+position=2768,399
+positionrule=4
+size=224,282
+sizerule=4
+title=PentaKuru Studio
+titlematch=1
+wmclass=Penteye
+wmclassmatch=1

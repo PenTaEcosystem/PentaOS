@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""PentaStudio: cửa sổ viết PentaApp cho điện thoại.
+
+  [ danh sách app ] [ khung điện thoại: xem thử web ] [ Deploy → APK → điện thoại ]
+
+Máy chủ nội bộ 127.0.0.1:3920 phục vụ giao diện (studio/ui.html), file app để xem thử,
+và gọi `pentaos-studio` để đóng gói/cài. Cửa sổ là QML WebEngine (studio/PentaStudio.qml).
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import urllib.request
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+
+HERE = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+UI = os.path.join(HERE, "studio")
+CLI = os.path.join(HERE, "bin", "pentaos-studio")
+STUDIO = os.path.expanduser("~/PentaAI/Studio")
+PORT = 3920
+MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css",
+        ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+        ".json": "application/json", ".webp": "image/webp", ".gif": "image/gif", ".ico": "image/x-icon",
+        ".woff2": "font/woff2", ".mp3": "audio/mpeg", ".wav": "audio/wav"}
+NAME = re.compile(r"^[a-z][a-z0-9]*$")
+busy = threading.Lock()
+
+
+def cli(*a, timeout=600):
+    r = subprocess.run([sys.executable, CLI, *a], capture_output=True, text=True, timeout=timeout)
+    msg = (r.stdout + r.stderr).strip().replace("pentaos-studio: ", "")
+    return r.returncode == 0, msg
+
+
+def apps():
+    out = []
+    if not os.path.isdir(STUDIO):
+        return out
+    for n in sorted(os.listdir(STUDIO)):
+        d = os.path.join(STUDIO, n)
+        web = os.path.isfile(os.path.join(d, "index.html"))
+        if not (web or os.path.isdir(os.path.join(d, "src"))):
+            continue
+        meta = {}
+        try:
+            with open(os.path.join(d, "app.json"), encoding="utf-8") as f:
+                meta = json.load(f)
+        except (OSError, ValueError):
+            pass
+        apk = os.path.join(d, ".build", n + ".apk")
+        out.append({"name": n, "label": meta.get("label", n), "version": meta.get("version", 1),
+                    "kind": "web" if web else "native", "dir": d,
+                    "apk": apk if os.path.isfile(apk) else ""})
+    return out
+
+
+def mtime(name):
+    d, m = os.path.join(STUDIO, name), 0
+    for r, ds, fs in os.walk(d):
+        ds[:] = [x for x in ds if not x.startswith(".")]
+        for f in fs:
+            try:
+                m = max(m, os.path.getmtime(os.path.join(r, f)))
+            except OSError:
+                pass
+    return m
+
+
+def phone():
+    if not shutil.which("adb"):
+        return ""
+    r = subprocess.run(["adb", "devices", "-l"], capture_output=True, text=True)
+    for line in r.stdout.splitlines()[1:]:
+        if " device " in line + " ":
+            m = re.search(r"model:(\S+)", line)
+            return (m.group(1) if m else line.split()[0]).replace("_", " ")
+    return ""
+
+
+def ask_ai(prompt):
+    req = urllib.request.Request("http://127.0.0.1:3901/ui/toggle", method="POST",
+                                 data=json.dumps({"action": "show", "page": "chat", "prompt": prompt}).encode(),
+                                 headers={"Content-Type": "application/json", "X-PentaOS": "1"})
+    try:
+        urllib.request.urlopen(req, timeout=3).read()
+        return True
+    except OSError:
+        return False
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def send(self, code, body, ctype="application/json"):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body, ensure_ascii=False)
+        if isinstance(body, str):
+            body = body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def file(self, path):
+        try:
+            with open(path, "rb") as f:
+                self.send(200, f.read(), MIME.get(os.path.splitext(path)[1].lower(), "application/octet-stream"))
+        except OSError:
+            self.send(404, "không có file", "text/plain; charset=utf-8")
+
+    def do_GET(self):
+        p = self.path.split("?")[0]
+        if p in ("/", "/index.html"):
+            return self.file(os.path.join(UI, "ui.html"))
+        if p == "/api/apps":
+            return self.send(200, {"apps": apps(), "phone": phone()})
+        m = re.match(r"^/api/mtime/([a-z0-9]+)$", p)
+        if m:
+            return self.send(200, {"m": mtime(m.group(1))})
+        m = re.match(r"^/p/([a-z0-9]+)/(.*)$", p)           # xem thử: file của app
+        if m:
+            base = os.path.realpath(os.path.join(STUDIO, m.group(1)))
+            f = os.path.realpath(os.path.join(base, urllib.request.unquote(m.group(2)) or "index.html"))
+            if not f.startswith(base + os.sep):
+                return self.send(403, "cấm", "text/plain")
+            return self.file(f)
+        self.send(404, {"error": "không có"})
+
+    def do_POST(self):
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(n) or b"{}")
+        except ValueError:
+            return self.send(400, {"ok": False, "msg": "dữ liệu sai"})
+        name = str(body.get("name", ""))
+        if self.path == "/api/new":
+            ok, msg = cli("new", name, body.get("label") or name, *(["--" + body["kind"]] if body.get("kind") in ("kotlin", "java") else []))
+            return self.send(200, {"ok": ok, "msg": msg})
+        if not NAME.match(name):
+            return self.send(400, {"ok": False, "msg": "tên app không hợp lệ"})
+        if self.path in ("/api/build", "/api/deploy"):
+            if not busy.acquire(blocking=False):
+                return self.send(200, {"ok": False, "msg": "đang đóng gói app khác, chờ chút"})
+            try:
+                if self.path == "/api/build":
+                    ok, msg = cli("build", name)
+                    return self.send(200, {"ok": ok, "msg": ("Đã đóng gói: " + msg) if ok else msg})
+                if not phone():
+                    ok, msg = cli("build", name)
+                    return self.send(200, {"ok": False, "apk": msg if ok else "",
+                                           "msg": ("Đã đóng gói APK nhưng chưa thấy điện thoại.\n"
+                                                   "Cắm cáp USB (bật gỡ lỗi USB) rồi bấm Deploy lại.") if ok else msg})
+                ok, msg = cli("run", name)
+                return self.send(200, {"ok": ok, "msg": msg})
+            finally:
+                busy.release()
+        if self.path == "/api/ai":
+            d = os.path.join(STUDIO, name)
+            ok = ask_ai(f"Sửa PentaApp trong thư mục {d} (app điện thoại PentaOS, xem thử ở PentaStudio): "
+                        + str(body.get("prompt", "")).strip())
+            return self.send(200, {"ok": ok, "msg": "" if ok else "PentaAI chưa chạy"})
+        if self.path == "/api/remove":
+            if not busy.acquire(blocking=False):
+                return self.send(200, {"ok": False, "msg": "đang đóng gói app, chờ chút rồi xóa"})
+            try:
+                out, ok = [], True
+                if body.get("phone"):
+                    if phone():
+                        r = subprocess.run(["adb", "uninstall", "vn.pentaos.studio." + name],
+                                           capture_output=True, text=True)
+                        gone = "Success" in r.stdout or "not installed" in (r.stdout + r.stderr).lower() \
+                            or "DELETE_FAILED_INTERNAL_ERROR" in r.stdout
+                        out.append("Đã gỡ khỏi điện thoại." if gone else "Gỡ khỏi điện thoại không được: " + (r.stdout + r.stderr).strip())
+                        ok = ok and gone
+                    else:
+                        out.append("Chưa thấy điện thoại nên chưa gỡ được (cắm cáp rồi xóa lại).")
+                        ok = False
+                if body.get("files"):
+                    d = os.path.join(STUDIO, name)
+                    r = subprocess.run(["gio", "trash", d], capture_output=True, text=True)
+                    if r.returncode == 0:
+                        out.append("Đã chuyển thư mục vào Thùng rác.")
+                    else:
+                        out.append("Không chuyển được vào Thùng rác: " + r.stderr.strip())
+                        ok = False
+                return self.send(200, {"ok": ok, "msg": "\n".join(out) or "Chưa chọn gì để xóa."})
+            finally:
+                busy.release()
+        if self.path == "/api/folder":
+            subprocess.Popen(["xdg-open", os.path.join(STUDIO, name)])
+            return self.send(200, {"ok": True})
+        self.send(404, {"ok": False})
+
+
+def main():
+    try:
+        srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
+    except OSError:
+        srv = None                      # đã có PentaStudio đang chạy: chỉ mở thêm cửa sổ
+    if srv:
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    if "--serve" in sys.argv:
+        if srv:
+            srv.serve_forever()
+        return
+    import time
+    t0 = time.time()
+    viewer = os.path.join(UI, "penta-webview")       # qml6 không khởi tạo WebEngine: dùng trình mở riêng
+    win = subprocess.run([viewer if os.access(viewer, os.X_OK) else "qml6", os.path.join(UI, "PentaStudio.qml")])
+    if win.returncode != 0 and time.time() - t0 < 5 and srv:   # không mở được cửa sổ: dùng trình duyệt
+        subprocess.run(["xdg-open", f"http://127.0.0.1:{PORT}/"])
+        threading.Event().wait()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Mở Penta Store (mặc định) hoặc Frappe Store (penta-store-launch --frappe).
+# Mỗi kho chỉ mở một cửa sổ: đang mở sẵn (kể cả bị thu nhỏ) thì đưa cửa sổ đó lên trước.
+APP="$HOME/.local/opt/penta-store/penta-store"
+ID=penta-store
+set -- $([ "${1:-}" = --frappe ] && echo --frappe)
+[ $# -gt 0 ] && ID=frappe-store
+
+raise() {
+    local js name="$ID-raise-$$" kwin="qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting"
+    js=$(mktemp --suffix=.js) || return
+    cat > "$js" <<EOF
+for (const w of workspace.windowList()) {
+    if (w.resourceClass == "$ID") { w.minimized = false; workspace.activeWindow = w; }
+}
+EOF
+    $kwin.loadScript "$js" "$name" && $kwin.start
+    sleep 0.5
+    $kwin.unloadScript "$name"
+    rm -f "$js"
+}
+
+if pgrep -fx "$APP${1:+ $1}" >/dev/null; then raise >/dev/null 2>&1; exit 0; fi
+export PENTA_THEME="${PENTA_THEME:-dark}"
+exec "$APP" "$@"

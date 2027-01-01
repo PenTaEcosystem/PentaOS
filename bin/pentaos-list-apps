@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""In ra JSON mọi app hiện trong menu (cho ô chọn app của PentaOS Dock):
+[{"id": "applications:x.desktop", "name": "...", "icon": "...", "desc": "...", "kw": "..."}], xếp theo tên."""
+import json, os, configparser
+
+LANGS = ["vi_VN", "vi"]
+dirs = [os.path.expanduser("~/.local/share/applications")] + \
+       [os.path.join(d, "applications") for d in
+        os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":")]
+
+
+def loc(e, key):
+    for l in LANGS:
+        v = e.get(f"{key}[{l}]")
+        if v:
+            return v
+    return e.get(key, "")
+
+
+seen, out = set(), []
+for d in dirs:
+    if not os.path.isdir(d):
+        continue
+    for root, _, files in os.walk(d):
+        for f in files:
+            if not f.endswith(".desktop"):
+                continue
+            # tên kiểu applications: dùng "-" cho thư mục con (vd kde4/x.desktop → kde4-x.desktop)
+            did = os.path.relpath(os.path.join(root, f), d).replace("/", "-")
+            if did in seen:
+                continue
+            seen.add(did)   # bản ở thư mục ưu tiên hơn che bản sau, kể cả khi bị ẩn
+            c = configparser.ConfigParser(interpolation=None, strict=False)
+            try:
+                c.read(os.path.join(root, f), encoding="utf-8")
+                e = c["Desktop Entry"]
+            except Exception:
+                continue
+            if e.get("Type", "Application") != "Application":
+                continue
+            if e.get("NoDisplay", "false") == "true" or e.get("Hidden", "false") == "true":
+                continue
+            name = loc(e, "Name")
+            if not name:
+                continue
+            out.append({"id": "applications:" + did, "name": name, "icon": e.get("Icon", ""),
+                        "desc": loc(e, "GenericName") or loc(e, "Comment"),
+                        "kw": " ".join([e.get("Name", ""), loc(e, "Keywords"), e.get("Keywords", ""), did]).lower()})
+
+out.sort(key=lambda a: a["name"].lower())
+print(json.dumps(out, ensure_ascii=False))

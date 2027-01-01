@@ -1,0 +1,61 @@
+# PentaOS: nền đen, ngũ giác quay, quầng tím nhịp sáng, chữ PentaOS. Mọi chữ hệ thống chạy ngầm.
+Window.SetBackgroundTopColor(0.012, 0.012, 0.016);
+Window.SetBackgroundBottomColor(0.0, 0.0, 0.0);
+
+W = Window.GetWidth();
+H = Window.GetHeight();
+cx = Window.GetX() + W / 2;
+cy = Window.GetY() + H * 0.44;
+
+size = Math.Int(H * 0.22);
+logo = Image("logo.png").Scale(size, size);
+glowImg = Image("glow.png").Scale(size * 2.4, size * 2.4);
+
+glow = Sprite(glowImg);
+glow.SetX(cx - glowImg.GetWidth() / 2);
+glow.SetY(cy - glowImg.GetHeight() / 2);
+glow.SetZ(1);
+glow.SetOpacity(0);
+
+spin = Sprite();
+spin.SetZ(2);
+
+title = Image.Text("P e n t a O S", 0.95, 0.95, 0.96, 1, "Sans 26");
+name = Sprite(title);
+name.SetX(cx - title.GetWidth() / 2);
+name.SetY(cy + size * 0.85);
+name.SetZ(2);
+name.SetOpacity(0);
+
+t = 0;
+fun refresh_callback() {
+    t++;
+    fade = t / 40;                                  # hiện dần trong ~0,8 giây
+    if (fade > 1) fade = 1;
+    img = logo.Rotate(t * 0.045);                   # quay đều
+    spin.SetImage(img);
+    spin.SetX(cx - img.GetWidth() / 2);
+    spin.SetY(cy - img.GetHeight() / 2);
+    spin.SetOpacity(fade);
+    pulse = 0.55 + 0.45 * Math.Sin(t * 0.06);       # quầng tím sáng lên rồi dịu xuống
+    glow.SetOpacity(fade * pulse);
+    name.SetOpacity(fade);
+}
+Plymouth.SetRefreshFunction(refresh_callback);
+
+# Hỏi mật khẩu (nếu ổ đĩa có mã hóa): ô chấm tròn dưới logo
+dots = Sprite();
+dots.SetZ(3);
+fun display_password_callback(prompt, bullets) {
+    s = "";
+    for (i = 0; i < bullets; i++) s += "● ";
+    if (s == "") s = prompt;
+    im = Image.Text(s, 0.85, 0.75, 1, 1, "Sans 14");
+    dots.SetImage(im);
+    dots.SetX(cx - im.GetWidth() / 2);
+    dots.SetY(cy + size * 1.35);
+    dots.SetOpacity(1);
+}
+fun display_normal_callback() { dots.SetOpacity(0); }
+Plymouth.SetDisplayPasswordFunction(display_password_callback);
+Plymouth.SetDisplayNormalFunction(display_normal_callback);
